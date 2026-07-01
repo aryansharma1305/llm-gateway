@@ -1,0 +1,31 @@
+from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+
+from fastapi import FastAPI
+
+from app.config import get_settings
+from app.db.session import init_db, seed_bootstrap_api_keys, seed_provider_credentials, seed_provider_rates
+from app.middleware import RequestLogMiddleware
+from app.redis_client import close_redis_client
+from app.routes import admin, completions, health, metrics, models
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    await init_db()
+    await seed_bootstrap_api_keys()
+    await seed_provider_rates()
+    await seed_provider_credentials()
+    yield
+    await close_redis_client()
+
+
+settings = get_settings()
+
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app.add_middleware(RequestLogMiddleware)
+app.include_router(health.router)
+app.include_router(models.router)
+app.include_router(completions.router)
+app.include_router(admin.router)
+app.include_router(metrics.router)
