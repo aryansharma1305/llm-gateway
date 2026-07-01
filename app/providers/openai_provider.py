@@ -1,0 +1,42 @@
+from typing import Any
+
+from openai import AsyncOpenAI, OpenAIError
+
+from app.config import get_settings
+from app.providers.base import BaseProvider, ProviderError
+from app.schemas import ChatCompletionResponse
+
+
+class OpenAIProvider(BaseProvider):
+    name = "openai"
+
+    def __init__(self) -> None:
+        settings = get_settings()
+        if not settings.openai_api_key:
+            self.client: AsyncOpenAI | None = None
+        else:
+            self.client = AsyncOpenAI(
+                api_key=settings.openai_api_key,
+                timeout=settings.provider_timeout_seconds,
+            )
+
+    async def chat_completion(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, str]],
+        options: dict[str, Any],
+    ) -> ChatCompletionResponse:
+        if self.client is None:
+            raise ProviderError("OPENAI_API_KEY is not configured")
+
+        try:
+            response = await self.client.chat.completions.create(
+                model=model,
+                messages=messages,  # type: ignore[arg-type]
+                **options,
+            )
+        except OpenAIError as exc:
+            raise ProviderError(str(exc)) from exc
+
+        return ChatCompletionResponse.model_validate(response.model_dump())
