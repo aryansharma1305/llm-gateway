@@ -8,7 +8,7 @@ The gateway handles API key authentication, model alias routing, provider abstra
 
 All planned phases are implemented.
 
-SaaS Phase 1 has also started. The gateway now has a multi-tenant foundation with organizations, users, memberships, org-scoped keys, org-scoped logs, provider credential tables, model alias tables, usage rollups, guardrail policy tables, and audit logs.
+SaaS Phases 1 through 3 have also started. The gateway now has a multi-tenant foundation with organizations, users, memberships, org-scoped keys, org-scoped logs, provider credential tables, model alias tables, usage rollups, guardrail policy tables, audit logs, signup/login, bearer auth tokens, invites, role checks, and a customer-facing dashboard.
 
 Phase 1 delivered the runnable FastAPI MVP:
 
@@ -105,6 +105,24 @@ Open the dashboard:
 http://127.0.0.1:8000/admin/
 ```
 
+Open the customer dashboard:
+
+```text
+http://127.0.0.1:3000
+```
+
+The FastAPI `/dashboard/` route redirects to the Next.js dashboard during local development.
+
+Run the Next.js dashboard locally:
+
+```bash
+cd dashboard
+npm install
+npm run dev
+```
+
+The customer dashboard uses Next.js, Tailwind CSS, Framer Motion, GSAP, Recharts, and lucide-react.
+
 Test a request:
 
 ```bash
@@ -114,6 +132,19 @@ curl -s http://127.0.0.1:8000/v1/chat/completions \
   -d '{
     "model": "fake-fast",
     "messages": [{"role": "user", "content": "hello"}]
+}'
+```
+
+Test streaming:
+
+```bash
+curl -N http://127.0.0.1:8000/v1/chat/completions \
+  -H "Authorization: Bearer dev-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "fake-fast",
+    "stream": true,
+    "messages": [{"role": "user", "content": "stream this response"}]
   }'
 ```
 
@@ -147,6 +178,19 @@ Prometheus metrics:
 
 ```bash
 curl -s http://127.0.0.1:8000/metrics
+```
+
+SaaS signup:
+
+```bash
+curl -s http://127.0.0.1:8000/auth/signup \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "founder@example.com",
+    "password": "strong-password",
+    "name": "Founder",
+    "organization_name": "Founder AI"
+  }'
 ```
 
 ## Docker Compose

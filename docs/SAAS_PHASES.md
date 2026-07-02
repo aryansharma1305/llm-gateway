@@ -60,6 +60,21 @@ Acceptance criteria:
 - Only authenticated users can access the dashboard
 - Role permissions are enforced
 
+Status: implemented for the API/control-plane foundation.
+
+Implemented:
+
+- `POST /auth/signup`
+- `POST /auth/login`
+- `GET /auth/me`
+- PBKDF2 password hashing
+- HMAC-signed bearer tokens
+- `POST /orgs/{organization_id}/invites`
+- `POST /auth/accept-invite`
+- `GET /orgs/{organization_id}/members`
+- Role enforcement for invite creation
+- Invite tokens are hashed before storage
+
 ## Phase 3: Customer Dashboard
 
 Goal: replace the internal admin dashboard with a customer-facing SaaS dashboard.
@@ -81,6 +96,30 @@ Acceptance criteria:
 - A customer can filter usage by time range
 - A customer can see top keys, models, and providers
 - Dashboard no longer requires manually entering `ADMIN_API_KEY`
+
+Status: implemented for the first customer-facing dashboard.
+
+Implemented:
+
+- `/dashboard/` customer dashboard UI
+- Next.js customer dashboard app under `dashboard/`
+- Tailwind CSS utility styling and shared design tokens
+- Framer Motion page transitions and animated panels
+- GSAP staggered shell/card reveals and ambient hero motion
+- Recharts usage charts
+- lucide-react dashboard icons
+- Login and signup forms
+- Stored bearer-token session in the browser
+- Organization switcher
+- Time-range filter
+- `GET /orgs/{organization_id}/usage`
+- `GET /orgs/{organization_id}/dashboard-summary`
+- org-scoped usage KPIs
+- request volume by day
+- provider breakdown
+- API key summary
+- provider credential summary
+- cross-org access denial
 
 ## Phase 4: API Key Management
 
@@ -186,6 +225,21 @@ Acceptance criteria:
 - Sensitive fields can be hidden
 - Logs are scoped to organization
 
+Status: implemented for the first request-log debugging workflow.
+
+Implemented:
+
+- `GET /orgs/{organization_id}/request-logs`
+- `GET /orgs/{organization_id}/request-logs/{log_id}`
+- Org-scoped log access checks
+- Filters for status, model, provider, API key, search query, and limit
+- Request log detail response with provider attempts
+- Redacted request/response payload fields
+- Next.js Logs screen in the SaaS dashboard
+- Logs search/filter controls
+- Request log table and selected-request detail panel
+- Demo fallback rows when a new organization has no traffic yet
+
 ## Phase 9: Streaming Support
 
 Goal: support production LLM apps that require token streaming.
@@ -203,6 +257,22 @@ Acceptance criteria:
 - OpenAI SDK streaming works through the gateway
 - Streamed responses preserve OpenAI-compatible event shape
 - Usage is logged after stream completion
+
+Status: implemented for OpenAI-compatible SSE streaming.
+
+Implemented:
+
+- `stream: true` support on `POST /v1/chat/completions`
+- `text/event-stream` responses with `data: ...` events and final `[DONE]`
+- OpenAI-compatible `chat.completion.chunk` event shape
+- Fake provider streaming for local development and tests
+- OpenAI provider streaming
+- Groq provider streaming through the OpenAI-compatible SDK
+- Streaming fallback before the HTTP response starts
+- Streaming request logs after completion
+- Streaming provider attempt logs
+- Streaming bypasses response caching
+- Clear `502` when all stream-capable providers fail before the first chunk
 
 ## Phase 10: Guardrails V1
 
