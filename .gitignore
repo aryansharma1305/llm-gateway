@@ -4,4 +4,6 @@ __pycache__/
 *.py[cod]
 gateway.db
 *.sqlite
+dashboard/.next/
+dashboard/node_modules/
 .env
