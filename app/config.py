@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     bootstrap_user_email: str = "owner@example.com"
     bootstrap_user_name: str = "Development Owner"
     admin_api_key: str = "admin-dev-key"
+    auth_token_secret: str = "dev-auth-token-secret-change-me"
+    auth_token_ttl_seconds: int = Field(default=86_400, ge=300)
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
