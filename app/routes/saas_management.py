@@ -1,0 +1,256 @@
+import json
+import secrets
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import ApiKey, AuditLog, ProviderCredential, User
+from app.db.session import get_db_session, hash_api_key
+from app.saas_auth import get_current_user, require_org_membership
+from app.saas_schemas import (
+    ApiKeyCreateRequest,
+    ApiKeyCreateResponse,
+    ApiKeyResponse,
+    ProviderCredentialResponse,
+    ProviderCredentialUpsertRequest,
+)
+
+router = APIRouter()
+
+
+@router.get("/orgs/{organization_id}/api-keys")
+async def list_api_keys(
+    organization_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, list[ApiKeyResponse]]:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin", "developer", "viewer"),
+    )
+    keys = (
+        await session.scalars(
+            select(ApiKey)
+            .where(ApiKey.organization_id == organization_id)
+            .order_by(ApiKey.created_at.desc(), ApiKey.name)
+        )
+    ).all()
+    return {"data": [_api_key_response(key) for key in keys]}
+
+
+@router.post(
+    "/orgs/{organization_id}/api-keys",
+    response_model=ApiKeyCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_api_key(
+    organization_id: str,
+    payload: ApiKeyCreateRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> ApiKeyCreateResponse:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin", "developer"),
+    )
+    raw_key = _generate_gateway_key()
+    api_key = ApiKey(
+        organization_id=organization_id,
+        key_hash=hash_api_key(raw_key),
+        name=payload.name.strip(),
+        team=payload.team.strip(),
+        prefix=raw_key[:18],
+        requests_per_minute=payload.requests_per_minute,
+        requests_per_day=payload.requests_per_day,
+        tokens_per_day=payload.tokens_per_day,
+        daily_cost_limit_usd=Decimal(str(payload.daily_cost_limit_usd)),
+        monthly_cost_limit_usd=(
+            Decimal(str(payload.monthly_cost_limit_usd))
+            if payload.monthly_cost_limit_usd is not None
+            else None
+        ),
+        created_by_user_id=user.id,
+    )
+    session.add(api_key)
+    await session.flush()
+    session.add(
+        AuditLog(
+            organization_id=organization_id,
+            user_id=user.id,
+            action="api_key.created",
+            resource_type="api_key",
+            resource_id=api_key.id,
+            metadata_json=json.dumps(
+                {
+                    "model_allowlist": payload.model_allowlist,
+                    "provider_allowlist": payload.provider_allowlist,
+                },
+                separators=(",", ":"),
+            ),
+        )
+    )
+    await session.commit()
+    return ApiKeyCreateResponse(api_key=_api_key_response(api_key), secret_key=raw_key)
+
+
+@router.post("/orgs/{organization_id}/api-keys/{api_key_id}/revoke")
+async def revoke_api_key(
+    organization_id: str,
+    api_key_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, ApiKeyResponse]:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin", "developer"),
+    )
+    api_key = await session.scalar(
+        select(ApiKey).where(ApiKey.organization_id == organization_id, ApiKey.id == api_key_id)
+    )
+    if not api_key:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found")
+
+    api_key.enabled = False
+    api_key.revoked_at = datetime.now(UTC)
+    session.add(
+        AuditLog(
+            organization_id=organization_id,
+            user_id=user.id,
+            action="api_key.revoked",
+            resource_type="api_key",
+            resource_id=api_key.id,
+        )
+    )
+    await session.commit()
+    return {"data": _api_key_response(api_key)}
+
+
+@router.get("/orgs/{organization_id}/provider-credentials")
+async def list_provider_credentials(
+    organization_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, list[ProviderCredentialResponse]]:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin", "developer", "viewer"),
+    )
+    credentials = (
+        await session.scalars(
+            select(ProviderCredential)
+            .where(ProviderCredential.organization_id == organization_id)
+            .order_by(ProviderCredential.provider)
+        )
+    ).all()
+    return {"data": [_provider_credential_response(credential) for credential in credentials]}
+
+
+@router.put("/orgs/{organization_id}/provider-credentials/{provider}")
+async def upsert_provider_credential(
+    organization_id: str,
+    provider: str,
+    payload: ProviderCredentialUpsertRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, ProviderCredentialResponse]:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin", "developer"),
+    )
+    if payload.provider != provider:
+        raise HTTPException(status_code=422, detail="Provider path/body mismatch")
+
+    credential = await session.scalar(
+        select(ProviderCredential).where(
+            ProviderCredential.organization_id == organization_id,
+            ProviderCredential.provider == provider,
+        )
+    )
+    encrypted_api_key = _encrypt_for_development(payload.api_key)
+    now = datetime.now(UTC)
+    if credential:
+        credential.encrypted_api_key = encrypted_api_key
+        credential.base_url = payload.base_url
+        credential.enabled = payload.enabled
+        credential.updated_at = now
+    else:
+        credential = ProviderCredential(
+            organization_id=organization_id,
+            provider=provider,
+            encrypted_api_key=encrypted_api_key,
+            base_url=payload.base_url,
+            enabled=payload.enabled,
+            updated_at=now,
+        )
+        session.add(credential)
+        await session.flush()
+
+    session.add(
+        AuditLog(
+            organization_id=organization_id,
+            user_id=user.id,
+            action="provider_credential.upserted",
+            resource_type="provider_credential",
+            resource_id=credential.id,
+            metadata_json=json.dumps({"provider": provider}, separators=(",", ":")),
+        )
+    )
+    await session.commit()
+    return {"data": _provider_credential_response(credential)}
+
+
+def _api_key_response(api_key: ApiKey) -> ApiKeyResponse:
+    return ApiKeyResponse(
+        id=api_key.id,
+        name=api_key.name,
+        team=api_key.team,
+        prefix=api_key.prefix,
+        enabled=api_key.enabled,
+        requests_per_minute=api_key.requests_per_minute,
+        requests_per_day=api_key.requests_per_day,
+        tokens_per_day=api_key.tokens_per_day,
+        daily_cost_limit_usd=str(api_key.daily_cost_limit_usd),
+        monthly_cost_limit_usd=str(api_key.monthly_cost_limit_usd) if api_key.monthly_cost_limit_usd is not None else None,
+        created_at=api_key.created_at.isoformat(),
+        revoked_at=api_key.revoked_at.isoformat() if api_key.revoked_at else None,
+    )
+
+
+def _provider_credential_response(credential: ProviderCredential) -> ProviderCredentialResponse:
+    return ProviderCredentialResponse(
+        id=credential.id,
+        provider=credential.provider,
+        base_url=credential.base_url,
+        enabled=credential.enabled,
+        configured=bool(credential.encrypted_api_key),
+        key_hint=_key_hint(credential.encrypted_api_key),
+        updated_at=credential.updated_at.isoformat(),
+    )
+
+
+def _generate_gateway_key() -> str:
+    return f"gw_live_{secrets.token_urlsafe(32)}"
+
+
+def _encrypt_for_development(api_key: str) -> str:
+    return f"dev-plaintext:{api_key}"
+
+
+def _key_hint(encrypted_api_key: str) -> str:
+    raw = encrypted_api_key.removeprefix("dev-plaintext:")
+    if len(raw) <= 8:
+        return "configured"
+    return f"{raw[:3]}...{raw[-4:]}"
