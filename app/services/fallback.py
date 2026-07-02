@@ -1,9 +1,10 @@
 from dataclasses import dataclass
 from time import perf_counter
+from collections.abc import AsyncIterator
 from typing import Any
 
 from app.providers import ProviderError
-from app.schemas import ChatCompletionResponse
+from app.schemas import ChatCompletionResponse, ChatCompletionStreamChunk
 from app.services.router import RouteTarget
 
 
@@ -18,6 +19,18 @@ class ProviderAttemptResult:
 @dataclass(frozen=True)
 class FallbackResult:
     response: ChatCompletionResponse
+    target: RouteTarget
+    attempts: list[ProviderAttemptResult]
+
+    @property
+    def fallback_used(self) -> bool:
+        return len(self.attempts) > 1
+
+
+@dataclass(frozen=True)
+class StreamingFallbackResult:
+    first_chunk: ChatCompletionStreamChunk
+    stream: AsyncIterator[ChatCompletionStreamChunk]
     target: RouteTarget
     attempts: list[ProviderAttemptResult]
 
@@ -67,5 +80,50 @@ async def call_with_fallback(
             )
         )
         return FallbackResult(response=response, target=target, attempts=attempts)
+
+    raise AllProvidersFailed(attempts)
+
+
+async def call_stream_with_fallback(
+    *,
+    targets: list[RouteTarget],
+    messages: list[dict[str, str]],
+    options: dict[str, Any],
+) -> StreamingFallbackResult:
+    attempts: list[ProviderAttemptResult] = []
+
+    for target in targets:
+        started = perf_counter()
+        try:
+            stream = target.provider.stream_chat_completion(
+                model=target.provider_model,
+                messages=messages,
+                options=options,
+            )
+            first_chunk = await anext(stream)
+        except (ProviderError, StopAsyncIteration) as exc:
+            attempts.append(
+                ProviderAttemptResult(
+                    target=target,
+                    status="error",
+                    latency_ms=int((perf_counter() - started) * 1000),
+                    error_message=str(exc) or "Provider stream ended before first chunk",
+                )
+            )
+            continue
+
+        attempts.append(
+            ProviderAttemptResult(
+                target=target,
+                status="success",
+                latency_ms=int((perf_counter() - started) * 1000),
+            )
+        )
+        return StreamingFallbackResult(
+            first_chunk=first_chunk,
+            stream=stream,
+            target=target,
+            attempts=attempts,
+        )
 
     raise AllProvidersFailed(attempts)

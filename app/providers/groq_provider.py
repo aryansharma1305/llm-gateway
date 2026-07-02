@@ -1,10 +1,11 @@
+from collections.abc import AsyncIterator
 from typing import Any
 
 from openai import AsyncOpenAI, OpenAIError
 
 from app.config import get_settings
 from app.providers.base import BaseProvider, ProviderError
-from app.schemas import ChatCompletionResponse
+from app.schemas import ChatCompletionResponse, ChatCompletionStreamChunk
 
 
 class GroqProvider(BaseProvider):
@@ -41,3 +42,25 @@ class GroqProvider(BaseProvider):
             raise ProviderError(str(exc)) from exc
 
         return ChatCompletionResponse.model_validate(response.model_dump())
+
+    async def stream_chat_completion(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, str]],
+        options: dict[str, Any],
+    ) -> AsyncIterator[ChatCompletionStreamChunk]:
+        if self.client is None:
+            raise ProviderError("GROQ_API_KEY is not configured")
+
+        try:
+            stream = await self.client.chat.completions.create(
+                model=model,
+                messages=messages,  # type: ignore[arg-type]
+                stream=True,
+                **options,
+            )
+            async for chunk in stream:
+                yield ChatCompletionStreamChunk.model_validate(chunk.model_dump())
+        except OpenAIError as exc:
+            raise ProviderError(str(exc)) from exc
