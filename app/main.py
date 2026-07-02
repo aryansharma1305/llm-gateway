@@ -7,7 +7,17 @@ from app.config import get_settings
 from app.db.session import init_db, seed_bootstrap_api_keys, seed_provider_credentials, seed_provider_rates
 from app.middleware import RequestLogMiddleware
 from app.redis_client import close_redis_client
-from app.routes import admin, completions, health, metrics, models
+from app.routes import (
+    admin,
+    completions,
+    customer_dashboard,
+    health,
+    metrics,
+    models,
+    saas_auth,
+    saas_management,
+    saas_observability,
+)
 
 
 @asynccontextmanager
@@ -29,3 +39,7 @@ app.include_router(models.router)
 app.include_router(completions.router)
 app.include_router(admin.router)
 app.include_router(metrics.router)
+app.include_router(saas_auth.router)
+app.include_router(saas_management.router)
+app.include_router(saas_observability.router)
+app.include_router(customer_dashboard.router)
