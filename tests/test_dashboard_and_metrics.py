@@ -6,6 +6,12 @@ async def test_admin_dashboard_page_loads(client):
     assert "/admin/usage" in response.text
 
 
+async def test_customer_dashboard_page_loads_from_dashboard_route(client):
+    response = await client.get("/dashboard/")
+
+    assert response.status_code == 307
+
+
 async def test_metrics_endpoint_returns_prometheus_text(client):
     response = await client.get("/metrics")
 
