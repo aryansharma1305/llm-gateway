@@ -6,7 +6,9 @@ import { AnimatePresence, motion } from "framer-motion";
 import { gsap } from "gsap";
 import {
   Activity,
+  AlertTriangle,
   Bell,
+  CheckCircle2,
   CircleHelp,
   Command,
   CreditCard,
@@ -21,6 +23,7 @@ import {
   Plus,
   RadioTower,
   Route,
+  Save,
   Search,
   Settings,
   Shield,
@@ -137,6 +140,27 @@ type RequestLogDetail = {
   }>;
   redacted_request: string | null;
   redacted_response: string | null;
+};
+
+type GuardrailPolicy = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  block_pii: boolean;
+  block_secrets: boolean;
+  blocked_keywords: string[];
+  max_prompt_chars: number | null;
+  created_at: string;
+};
+
+type GuardrailForm = {
+  id?: string;
+  name: string;
+  enabled: boolean;
+  block_pii: boolean;
+  block_secrets: boolean;
+  blocked_keywords: string;
+  max_prompt_chars: string;
 };
 
 type View = "overview" | "apiKeys" | "providers" | "logs" | "guardrails" | "billing" | "alerts" | "settings";
@@ -512,6 +536,8 @@ function GatewayApp({
             <ProvidersScreen key="providers" summary={summary} onAdd={() => setShowProviderModal(true)} />
           ) : view === "logs" ? (
             <LogsScreen key="logs" organizationId={selectedOrgId} token={session.access_token} />
+          ) : view === "guardrails" ? (
+            <GuardrailsScreen key="guardrails" organizationId={selectedOrgId} token={session.access_token} />
           ) : (
             <PlaceholderScreen key={view} view={view} />
           )}
@@ -808,6 +834,7 @@ function LogsScreen({ organizationId, token }: { organizationId: string; token: 
             <option value="all">All statuses</option>
             <option value="success">Success</option>
             <option value="error">Error</option>
+            <option value="blocked">Blocked</option>
           </select>
           <select className="h-11 rounded-lg border border-gateway-line bg-white px-3 text-sm" value={providerFilter} onChange={(event) => setProviderFilter(event.target.value)}>
             <option value="all">All providers</option>
@@ -848,7 +875,7 @@ function LogsScreen({ organizationId, token }: { organizationId: string; token: 
                   >
                     <td className="border-b border-slate-200 px-4 py-3 font-mono text-xs text-slate-600">{formatLogTime(log.created_at)}</td>
                     <td className="border-b border-slate-200 px-4 py-3">
-                      <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${log.status === "success" ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}>
+                      <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusBadgeClass(log.status)}`}>
                         {log.status}
                       </span>
                     </td>
@@ -910,6 +937,302 @@ function LogsScreen({ organizationId, token }: { organizationId: string; token: 
       </section>
     </motion.div>
   );
+}
+
+function GuardrailsScreen({ organizationId, token }: { organizationId: string; token: string }) {
+  const [policies, setPolicies] = useState<GuardrailPolicy[]>([]);
+  const [form, setForm] = useState<GuardrailForm>(() => emptyGuardrailForm());
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    void loadPolicies();
+  }, [organizationId, token]);
+
+  async function loadPolicies() {
+    setLoading(true);
+    setMessage("");
+    const response = await fetch(`/orgs/${organizationId}/guardrail-policies`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    setLoading(false);
+    if (!response.ok) {
+      setMessage(`Could not load guardrails (${response.status}).`);
+      return;
+    }
+    const body = (await response.json()) as { data: GuardrailPolicy[] };
+    setPolicies(body.data);
+    if (!body.data.length) {
+      setMessage("No guardrails configured yet. Create a baseline policy before production traffic.");
+    }
+  }
+
+  async function savePolicy(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setMessage("");
+    const payload = {
+      name: form.name.trim() || "Safety baseline",
+      enabled: form.enabled,
+      block_pii: form.block_pii,
+      block_secrets: form.block_secrets,
+      blocked_keywords: form.blocked_keywords
+        .split(/[\n,]/)
+        .map((keyword) => keyword.trim())
+        .filter(Boolean),
+      max_prompt_chars: form.max_prompt_chars ? Number(form.max_prompt_chars) : null
+    };
+    const path = form.id
+      ? `/orgs/${organizationId}/guardrail-policies/${form.id}`
+      : `/orgs/${organizationId}/guardrail-policies`;
+    const response = await fetch(path, {
+      method: form.id ? "PUT" : "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(payload)
+    });
+    setSaving(false);
+    if (!response.ok) {
+      setMessage(`Could not save guardrail (${response.status}).`);
+      return;
+    }
+    setMessage(form.id ? "Guardrail policy updated." : "Guardrail policy created.");
+    setForm(emptyGuardrailForm());
+    await loadPolicies();
+  }
+
+  function editPolicy(policy: GuardrailPolicy) {
+    setForm({
+      id: policy.id,
+      name: policy.name,
+      enabled: policy.enabled,
+      block_pii: policy.block_pii,
+      block_secrets: policy.block_secrets,
+      blocked_keywords: policy.blocked_keywords.join("\n"),
+      max_prompt_chars: policy.max_prompt_chars ? String(policy.max_prompt_chars) : ""
+    });
+  }
+
+  const enabledCount = policies.filter((policy) => policy.enabled).length;
+  const keywordCount = policies.reduce((count, policy) => count + policy.blocked_keywords.length, 0);
+
+  return (
+    <motion.div className={styles.pageContent} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      <div className={styles.pageHeader}>
+        <div>
+          <h1>Guardrails</h1>
+          <p>Block risky prompts before they reach upstream model providers.</p>
+        </div>
+        <button className={styles.createButton} type="button" onClick={() => setForm(emptyGuardrailForm())}>
+          <Plus size={18} />
+          New Policy
+        </button>
+      </div>
+
+      <section className="grid gap-4 xl:grid-cols-3">
+        <Card className="p-5">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-gateway-muted">Active policies</p>
+              <strong className="mt-2 block text-3xl">{enabledCount}</strong>
+            </div>
+            <span className="grid h-11 w-11 place-items-center rounded-lg bg-indigo-50 text-gateway-violet">
+              <ShieldCheck size={23} />
+            </span>
+          </div>
+        </Card>
+        <Card className="p-5">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-gateway-muted">Blocked keywords</p>
+              <strong className="mt-2 block text-3xl">{keywordCount}</strong>
+            </div>
+            <span className="grid h-11 w-11 place-items-center rounded-lg bg-rose-50 text-rose-600">
+              <AlertTriangle size={23} />
+            </span>
+          </div>
+        </Card>
+        <Card className="p-5">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-gateway-muted">Decision logging</p>
+              <strong className="mt-2 block text-3xl">On</strong>
+            </div>
+            <span className="grid h-11 w-11 place-items-center rounded-lg bg-emerald-50 text-emerald-600">
+              <CheckCircle2 size={23} />
+            </span>
+          </div>
+        </Card>
+      </section>
+
+      <section className="grid gap-6 xl:grid-cols-[minmax(0,1.1fr)_520px]">
+        <Card className="overflow-hidden">
+          <div className="flex items-center justify-between border-b border-gateway-line p-5">
+            <div>
+              <h2 className="text-xl font-bold">Policies</h2>
+              <p className="mt-1 text-sm text-gateway-muted">Evaluated in creation order for each gateway request.</p>
+            </div>
+            <button className={styles.secondaryAction} type="button" onClick={() => void loadPolicies()}>
+              {loading ? <Activity size={17} className={styles.spin} /> : <Search size={17} />}
+              Refresh
+            </button>
+          </div>
+          <div className="grid divide-y divide-slate-200">
+            {policies.length ? (
+              policies.map((policy) => (
+                <button
+                  key={policy.id}
+                  className={`grid gap-3 p-5 text-left transition hover:bg-indigo-50/50 ${form.id === policy.id ? "bg-indigo-50" : ""}`}
+                  type="button"
+                  onClick={() => editPolicy(policy)}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <span className={`h-2.5 w-2.5 rounded-full ${policy.enabled ? "bg-emerald-500" : "bg-slate-300"}`} />
+                      <strong className="text-base">{policy.name}</strong>
+                    </div>
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${policy.enabled ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                      {policy.enabled ? "Enabled" : "Disabled"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-xs font-semibold text-slate-600">
+                    {policy.block_pii ? <span className="rounded-full bg-rose-50 px-2.5 py-1 text-rose-700">PII</span> : null}
+                    {policy.block_secrets ? <span className="rounded-full bg-amber-50 px-2.5 py-1 text-amber-700">Secrets</span> : null}
+                    {policy.max_prompt_chars ? <span className="rounded-full bg-blue-50 px-2.5 py-1 text-blue-700">{policy.max_prompt_chars.toLocaleString()} chars</span> : null}
+                    {policy.blocked_keywords.slice(0, 4).map((keyword) => (
+                      <span key={keyword} className="rounded-full bg-indigo-50 px-2.5 py-1 text-indigo-700">
+                        {keyword}
+                      </span>
+                    ))}
+                  </div>
+                </button>
+              ))
+            ) : (
+              <div className="grid min-h-64 place-items-center p-8 text-center">
+                <div>
+                  <Shield size={34} className="mx-auto text-gateway-violet" />
+                  <h3 className="mt-4 text-lg font-bold">No policies yet</h3>
+                  <p className="mt-2 max-w-sm text-sm text-gateway-muted">Create a baseline policy to block secrets, PII, long prompts, and custom restricted terms.</p>
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
+
+        <Card className="p-5">
+          <form className="grid gap-5" onSubmit={savePolicy}>
+            <div>
+              <h2 className="text-xl font-bold">{form.id ? "Edit policy" : "Create policy"}</h2>
+              <p className="mt-1 text-sm text-gateway-muted">Changes apply to new requests immediately.</p>
+            </div>
+
+            <label className={styles.drawerField}>
+              <span>Policy Name</span>
+              <input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+            </label>
+
+            <div className="grid gap-3 rounded-lg border border-gateway-line bg-slate-50 p-4">
+              <ToggleRow
+                title="Policy enabled"
+                description="Evaluate this policy on every request."
+                checked={form.enabled}
+                onChange={(enabled) => setForm({ ...form, enabled })}
+              />
+              <ToggleRow
+                title="Block PII"
+                description="Detect email addresses and common phone formats."
+                checked={form.block_pii}
+                onChange={(block_pii) => setForm({ ...form, block_pii })}
+              />
+              <ToggleRow
+                title="Block secrets"
+                description="Detect API keys, tokens, AWS keys, and private-key headers."
+                checked={form.block_secrets}
+                onChange={(block_secrets) => setForm({ ...form, block_secrets })}
+              />
+            </div>
+
+            <label className={styles.drawerField}>
+              <span>Prompt Character Limit</span>
+              <input
+                value={form.max_prompt_chars}
+                onChange={(event) => setForm({ ...form, max_prompt_chars: event.target.value.replace(/\D/g, "") })}
+                inputMode="numeric"
+                placeholder="Example: 12000"
+              />
+            </label>
+
+            <label className={styles.drawerField}>
+              <span>Blocked Keywords</span>
+              <textarea
+                className="min-h-28 resize-y rounded-lg border border-gateway-line bg-white px-3 py-3 text-sm outline-none focus:border-gateway-violet"
+                value={form.blocked_keywords}
+                onChange={(event) => setForm({ ...form, blocked_keywords: event.target.value })}
+                placeholder="One keyword per line or comma-separated"
+              />
+            </label>
+
+            {message ? <div className={message.includes("Could not") ? styles.errorAlert : styles.successAlert}>{message}</div> : null}
+
+            <div className="flex justify-end gap-3">
+              {form.id ? (
+                <button className={styles.textButton} type="button" onClick={() => setForm(emptyGuardrailForm())}>
+                  Cancel edit
+                </button>
+              ) : null}
+              <button className={styles.createButton} type="submit" disabled={saving}>
+                {saving ? <Activity size={17} className={styles.spin} /> : <Save size={17} />}
+                {saving ? "Saving..." : form.id ? "Save Policy" : "Create Policy"}
+              </button>
+            </div>
+          </form>
+        </Card>
+      </section>
+    </motion.div>
+  );
+}
+
+function ToggleRow({
+  title,
+  description,
+  checked,
+  onChange
+}: {
+  title: string;
+  description: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-4 rounded-lg bg-white p-3">
+      <span>
+        <strong className="block text-sm">{title}</strong>
+        <small className="mt-1 block text-xs text-gateway-muted">{description}</small>
+      </span>
+      <button
+        className={`relative h-7 w-12 rounded-full transition ${checked ? "bg-gateway-violet" : "bg-slate-300"}`}
+        type="button"
+        onClick={() => onChange(!checked)}
+        aria-pressed={checked}
+      >
+        <span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition ${checked ? "left-6" : "left-1"}`} />
+      </button>
+    </label>
+  );
+}
+
+function emptyGuardrailForm(): GuardrailForm {
+  return {
+    name: "Safety baseline",
+    enabled: true,
+    block_pii: true,
+    block_secrets: true,
+    blocked_keywords: "classified\ninternal-only\ncredential dump",
+    max_prompt_chars: "12000"
+  };
 }
 
 function DetailStat({ label, value }: { label: string; value: string }) {
@@ -1525,6 +1848,12 @@ function formatLogTime(value: string) {
     hour: "2-digit",
     minute: "2-digit"
   }).format(new Date(value));
+}
+
+function statusBadgeClass(status: string) {
+  if (status === "success") return "bg-emerald-50 text-emerald-700";
+  if (status === "blocked") return "bg-amber-50 text-amber-700";
+  return "bg-rose-50 text-rose-700";
 }
 
 function titleCase(value: string) {

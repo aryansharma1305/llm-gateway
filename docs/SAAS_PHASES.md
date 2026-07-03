@@ -294,6 +294,25 @@ Acceptance criteria:
 - Guardrail decisions are logged
 - Customers can configure policies from the dashboard
 
+Status: implemented for workspace-level guardrail policies.
+
+Implemented:
+
+- `GET /orgs/{organization_id}/guardrail-policies`
+- `POST /orgs/{organization_id}/guardrail-policies`
+- `PUT /orgs/{organization_id}/guardrail-policies/{policy_id}`
+- Role enforcement for policy management
+- Blocked keyword policies
+- Prompt character limits
+- Email and phone PII blocking
+- Common secret/API-key/private-key blocking
+- Guardrail checks run before cache lookup and provider calls
+- Blocked requests are logged with `status="blocked"`
+- Redacted blocked payloads are stored for debugging
+- Next.js Guardrails screen in the SaaS dashboard
+- Policy create/edit form with Tailwind UI controls
+- Logs screen can filter and display blocked requests
+
 ## Phase 11: Alerts And Notifications
 
 Goal: notify teams before incidents become expensive.

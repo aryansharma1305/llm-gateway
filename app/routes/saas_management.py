@@ -7,16 +7,19 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ApiKey, AuditLog, ProviderCredential, User
+from app.db.models import ApiKey, AuditLog, GuardrailPolicy, ProviderCredential, User
 from app.db.session import get_db_session, hash_api_key
 from app.saas_auth import get_current_user, require_org_membership
 from app.saas_schemas import (
     ApiKeyCreateRequest,
     ApiKeyCreateResponse,
     ApiKeyResponse,
+    GuardrailPolicyResponse,
+    GuardrailPolicyUpsertRequest,
     ProviderCredentialResponse,
     ProviderCredentialUpsertRequest,
 )
+from app.services.guardrails import parse_blocked_keywords, serialize_blocked_keywords
 
 router = APIRouter()
 
@@ -212,6 +215,112 @@ async def upsert_provider_credential(
     return {"data": _provider_credential_response(credential)}
 
 
+@router.get("/orgs/{organization_id}/guardrail-policies")
+async def list_guardrail_policies(
+    organization_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, list[GuardrailPolicyResponse]]:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin", "developer", "viewer"),
+    )
+    policies = (
+        await session.scalars(
+            select(GuardrailPolicy)
+            .where(GuardrailPolicy.organization_id == organization_id)
+            .order_by(GuardrailPolicy.created_at.desc(), GuardrailPolicy.name)
+        )
+    ).all()
+    return {"data": [_guardrail_policy_response(policy) for policy in policies]}
+
+
+@router.post(
+    "/orgs/{organization_id}/guardrail-policies",
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_guardrail_policy(
+    organization_id: str,
+    payload: GuardrailPolicyUpsertRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, GuardrailPolicyResponse]:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin", "developer"),
+    )
+    policy = GuardrailPolicy(
+        organization_id=organization_id,
+        name=payload.name.strip(),
+        enabled=payload.enabled,
+        block_pii=payload.block_pii,
+        block_secrets=payload.block_secrets,
+        blocked_keywords=serialize_blocked_keywords(payload.blocked_keywords),
+        max_prompt_chars=payload.max_prompt_chars,
+    )
+    session.add(policy)
+    await session.flush()
+    session.add(
+        AuditLog(
+            organization_id=organization_id,
+            user_id=user.id,
+            action="guardrail_policy.created",
+            resource_type="guardrail_policy",
+            resource_id=policy.id,
+            metadata_json=json.dumps(_guardrail_policy_metadata(policy), separators=(",", ":")),
+        )
+    )
+    await session.commit()
+    return {"data": _guardrail_policy_response(policy)}
+
+
+@router.put("/orgs/{organization_id}/guardrail-policies/{policy_id}")
+async def update_guardrail_policy(
+    organization_id: str,
+    policy_id: str,
+    payload: GuardrailPolicyUpsertRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, GuardrailPolicyResponse]:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin", "developer"),
+    )
+    policy = await session.scalar(
+        select(GuardrailPolicy).where(
+            GuardrailPolicy.organization_id == organization_id,
+            GuardrailPolicy.id == policy_id,
+        )
+    )
+    if not policy:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Guardrail policy not found")
+
+    policy.name = payload.name.strip()
+    policy.enabled = payload.enabled
+    policy.block_pii = payload.block_pii
+    policy.block_secrets = payload.block_secrets
+    policy.blocked_keywords = serialize_blocked_keywords(payload.blocked_keywords)
+    policy.max_prompt_chars = payload.max_prompt_chars
+    session.add(
+        AuditLog(
+            organization_id=organization_id,
+            user_id=user.id,
+            action="guardrail_policy.updated",
+            resource_type="guardrail_policy",
+            resource_id=policy.id,
+            metadata_json=json.dumps(_guardrail_policy_metadata(policy), separators=(",", ":")),
+        )
+    )
+    await session.commit()
+    return {"data": _guardrail_policy_response(policy)}
+
+
 def _api_key_response(api_key: ApiKey) -> ApiKeyResponse:
     return ApiKeyResponse(
         id=api_key.id,
@@ -239,6 +348,29 @@ def _provider_credential_response(credential: ProviderCredential) -> ProviderCre
         key_hint=_key_hint(credential.encrypted_api_key),
         updated_at=credential.updated_at.isoformat(),
     )
+
+
+def _guardrail_policy_response(policy: GuardrailPolicy) -> GuardrailPolicyResponse:
+    return GuardrailPolicyResponse(
+        id=policy.id,
+        name=policy.name,
+        enabled=policy.enabled,
+        block_pii=policy.block_pii,
+        block_secrets=policy.block_secrets,
+        blocked_keywords=parse_blocked_keywords(policy.blocked_keywords),
+        max_prompt_chars=policy.max_prompt_chars,
+        created_at=policy.created_at.isoformat(),
+    )
+
+
+def _guardrail_policy_metadata(policy: GuardrailPolicy) -> dict[str, object]:
+    return {
+        "enabled": policy.enabled,
+        "block_pii": policy.block_pii,
+        "block_secrets": policy.block_secrets,
+        "blocked_keywords": parse_blocked_keywords(policy.blocked_keywords),
+        "max_prompt_chars": policy.max_prompt_chars,
+    }
 
 
 def _generate_gateway_key() -> str:

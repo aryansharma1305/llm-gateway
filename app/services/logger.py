@@ -20,6 +20,8 @@ async def log_llm_request(
     fallback_used: bool,
     status: str,
     error_message: str | None = None,
+    redacted_request: str | None = None,
+    redacted_response: str | None = None,
 ) -> None:
     async with AsyncSessionLocal() as session:
         session.add(
@@ -39,6 +41,8 @@ async def log_llm_request(
                 fallback_used=fallback_used,
                 status=status,
                 error_message=error_message,
+                redacted_request=redacted_request,
+                redacted_response=redacted_response,
             )
         )
         await session.commit()

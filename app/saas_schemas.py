@@ -87,6 +87,26 @@ class ProviderCredentialResponse(BaseModel):
     updated_at: str
 
 
+class GuardrailPolicyUpsertRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    enabled: bool = True
+    block_pii: bool = False
+    block_secrets: bool = False
+    blocked_keywords: list[str] = Field(default_factory=list, max_length=100)
+    max_prompt_chars: int | None = Field(default=None, ge=1, le=1_000_000)
+
+
+class GuardrailPolicyResponse(BaseModel):
+    id: str
+    name: str
+    enabled: bool
+    block_pii: bool
+    block_secrets: bool
+    blocked_keywords: list[str]
+    max_prompt_chars: int | None
+    created_at: str
+
+
 class RequestLogResponse(BaseModel):
     id: str
     request_id: str | None

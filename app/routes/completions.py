@@ -18,6 +18,7 @@ from app.schemas import ChatCompletionRequest, ChatCompletionResponse
 from app.services.cache import build_cache_key, get_cached_response, set_cached_response
 from app.services.cost_tracker import calculate_cost, get_provider_rate
 from app.services.fallback import AllProvidersFailed, call_stream_with_fallback, call_with_fallback
+from app.services.guardrails import evaluate_guardrails, redact_messages
 from app.services.logger import log_llm_request, log_provider_attempt
 from app.services.router import ModelRouter
 
@@ -50,8 +51,46 @@ async def chat_completions(
     started = perf_counter()
     organization_id = api_key.organization_id
     request_id = getattr(request.state, "request_id", None)
+    options = payload.model_dump(exclude={"model", "messages", "stream"}, exclude_none=True)
+    messages = [message.model_dump() for message in payload.messages]
     cache_key = f"org:{organization_id}:{build_cache_key(payload)}"
     cache_mode = request.headers.get("X-Cache-Mode", "").lower()
+
+    guardrail_decision = await evaluate_guardrails(
+        session=session,
+        organization_id=organization_id,
+        messages=messages,
+    )
+    if not guardrail_decision.allowed:
+        latency_ms = int((perf_counter() - started) * 1000)
+        error_message = guardrail_decision.reason or "Guardrail blocked request."
+        await log_llm_request(
+            organization_id=organization_id,
+            api_key_id=api_key.id,
+            request_id=request_id,
+            model_alias=payload.model,
+            provider=primary_target.provider_name,
+            provider_model=primary_target.provider_model,
+            input_tokens=_count_prompt_tokens(messages),
+            output_tokens=0,
+            estimated_cost_usd=Decimal("0"),
+            latency_ms=latency_ms,
+            cache_hit=False,
+            fallback_used=False,
+            status="blocked",
+            error_message=error_message,
+            redacted_request=redact_messages(messages),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Guardrail blocked request",
+                "reason": error_message,
+                "policy_id": guardrail_decision.policy_id,
+                "policy_name": guardrail_decision.policy_name,
+                "matched_rule": guardrail_decision.matched_rule,
+            },
+        )
 
     if not payload.stream and cache_mode != "bypass":
         cached_response = await get_cached_response(redis=redis, cache_key=cache_key)
@@ -87,9 +126,6 @@ async def chat_completions(
             started=started,
             session=session,
         )
-
-    options = payload.model_dump(exclude={"model", "messages", "stream"}, exclude_none=True)
-    messages = [message.model_dump() for message in payload.messages]
 
     try:
         fallback_result = await call_with_fallback(
