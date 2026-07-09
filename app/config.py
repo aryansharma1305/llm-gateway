@@ -25,12 +25,21 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
     groq_api_key: str | None = None
+    provider_encryption_key: str | None = None
     anthropic_base_url: str = "https://api.anthropic.com"
     gemini_base_url: str = "https://generativelanguage.googleapis.com"
     groq_base_url: str = "https://api.groq.com/openai/v1"
     provider_timeout_seconds: int = Field(default=30, ge=1)
     redis_health_required: bool = True
     cache_ttl_seconds: int = Field(default=3600, ge=1)
+    stripe_secret_key: str | None = None
+    stripe_webhook_secret: str | None = None
+    stripe_success_url: str = "http://127.0.0.1:3000/?billing=success"
+    stripe_cancel_url: str = "http://127.0.0.1:3000/?billing=cancelled"
+    stripe_portal_return_url: str = "http://127.0.0.1:3000/?billing=portal"
+    stripe_price_pro: str | None = None
+    stripe_price_team: str | None = None
+    stripe_price_enterprise: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

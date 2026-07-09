@@ -28,14 +28,16 @@ class OpenAIProvider(BaseProvider):
         messages: list[dict[str, str]],
         options: dict[str, Any],
     ) -> ChatCompletionResponse:
-        if self.client is None:
+        client = self._client_from_options(options)
+        if client is None:
             raise ProviderError("OPENAI_API_KEY is not configured")
+        upstream_options = _strip_gateway_options(options)
 
         try:
-            response = await self.client.chat.completions.create(
+            response = await client.chat.completions.create(
                 model=model,
                 messages=messages,  # type: ignore[arg-type]
-                **options,
+                **upstream_options,
             )
         except OpenAIError as exc:
             raise ProviderError(str(exc)) from exc
@@ -49,17 +51,36 @@ class OpenAIProvider(BaseProvider):
         messages: list[dict[str, str]],
         options: dict[str, Any],
     ) -> AsyncIterator[ChatCompletionStreamChunk]:
-        if self.client is None:
+        client = self._client_from_options(options)
+        if client is None:
             raise ProviderError("OPENAI_API_KEY is not configured")
+        upstream_options = _strip_gateway_options(options)
 
         try:
-            stream = await self.client.chat.completions.create(
+            stream = await client.chat.completions.create(
                 model=model,
                 messages=messages,  # type: ignore[arg-type]
                 stream=True,
-                **options,
+                **upstream_options,
             )
             async for chunk in stream:
                 yield ChatCompletionStreamChunk.model_validate(chunk.model_dump())
         except OpenAIError as exc:
             raise ProviderError(str(exc)) from exc
+
+    def _client_from_options(self, options: dict[str, Any]) -> AsyncOpenAI | None:
+        api_key = options.get("_gateway_provider_api_key")
+        base_url = options.get("_gateway_provider_base_url")
+        if api_key:
+            kwargs: dict[str, Any] = {
+                "api_key": api_key,
+                "timeout": get_settings().provider_timeout_seconds,
+            }
+            if base_url:
+                kwargs["base_url"] = base_url
+            return AsyncOpenAI(**kwargs)
+        return self.client
+
+
+def _strip_gateway_options(options: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in options.items() if not key.startswith("_gateway_")}

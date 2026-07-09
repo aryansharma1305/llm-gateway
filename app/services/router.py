@@ -68,3 +68,24 @@ class ModelRouter:
             input_rate_per_1m=Decimal(str(model_config.get("input_rate_per_1m", "0"))),
             output_rate_per_1m=Decimal(str(model_config.get("output_rate_per_1m", "0"))),
         )
+
+    def build_target(
+        self,
+        *,
+        alias: str,
+        provider_name: str,
+        provider_model: str,
+        input_rate_per_1m: Decimal | str = Decimal("0"),
+        output_rate_per_1m: Decimal | str = Decimal("0"),
+    ) -> RouteTarget:
+        provider = self.providers.get(provider_name)
+        if provider is None:
+            raise KeyError(f"Provider not registered: {provider_name}")
+        return RouteTarget(
+            alias=alias,
+            provider_name=provider_name,
+            provider_model=provider_model,
+            provider=provider,
+            input_rate_per_1m=Decimal(str(input_rate_per_1m)),
+            output_rate_per_1m=Decimal(str(output_rate_per_1m)),
+        )

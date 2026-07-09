@@ -143,6 +143,22 @@ Acceptance criteria:
 - Key limits are enforced
 - Key access is org-scoped
 
+Status: implemented and hardened for editable, scoped gateway keys.
+
+Implemented:
+
+- `PUT /orgs/{organization_id}/api-keys/{api_key_id}`
+- API key rename/edit without rotating the secret
+- Editable team, enabled state, rate limits, token limits, and spend limits
+- Model allowlists are stored on the API key
+- Provider allowlists are stored on the API key
+- Gateway blocks disallowed model aliases/provider models before provider calls
+- Gateway filters fallback chains by provider allowlist
+- Cache namespace includes the API key so key-level route policies cannot share cached responses
+- Blocked allowlist decisions are logged with `status="blocked"`
+- Next.js API Keys screen can edit key limits and allowlists
+- SQLite compatibility migration for allowlist columns
+
 ## Phase 5: Provider Credential Vault
 
 Goal: let customers bring their own provider credentials.
@@ -162,6 +178,19 @@ Acceptance criteria:
 - Provider keys are never logged
 - Provider credentials can be rotated without downtime
 - Missing provider credentials produce clear errors
+
+Status: implemented and hardened for encrypted, org-scoped provider credentials.
+
+Implemented:
+
+- Provider API keys are encrypted at rest with Fernet
+- Legacy `dev-plaintext:` credentials remain readable for migration compatibility
+- `PROVIDER_ENCRYPTION_KEY` support
+- Org-scoped provider credentials are used in gateway provider calls
+- Provider credential rotation endpoint
+- Provider credential test endpoint
+- Masked key hints are generated without exposing full keys
+- Seeded provider credentials are encrypted before storage
 
 ## Phase 6: Billing And Plans
 
@@ -185,6 +214,25 @@ Acceptance criteria:
 - Webhooks update billing state
 - Plan limits are enforced
 
+Status: implemented for the first billing control-plane foundation.
+
+Implemented:
+
+- Free, Pro, Team, Enterprise, and Development plan catalog
+- `GET /orgs/{organization_id}/billing/summary`
+- `POST /orgs/{organization_id}/billing/checkout`
+- `POST /orgs/{organization_id}/billing/portal`
+- `POST /billing/webhook`
+- Stripe-ready checkout and portal helpers
+- Development-mode checkout and portal fallback links
+- Stripe-style webhook plan/status reconciliation
+- Organization billing status gates gateway traffic
+- Plan limits for active API key creation
+- Plan limits for provider credential creation
+- Current billing-period request and spend usage
+- Next.js Billing screen in the SaaS dashboard
+- Billing portal and plan upgrade actions in the dashboard
+
 ## Phase 7: Usage Metering
 
 Goal: track cost, revenue, and margins.
@@ -204,6 +252,23 @@ Acceptance criteria:
 - Billing usage matches request logs
 - Customer dashboard shows current billing-period usage
 - Internal admin can see gross margin by org
+
+Status: implemented for request-log-derived usage metering.
+
+Implemented:
+
+- Request logs remain the immutable source of truth for usage
+- Usage summaries include provider cost, billable revenue, gross margin, and margin rate
+- Grouped usage by team, model, provider, and day includes billable and margin data
+- `GET /orgs/{organization_id}/usage/rollups`
+- `POST /orgs/{organization_id}/usage/rollups/recompute`
+- `GET /orgs/{organization_id}/usage/export`
+- Daily usage rollup recomputation
+- Monthly usage rollup recomputation
+- CSV export with request-level usage, cost, revenue, and margin columns
+- `GET /admin/margins`
+- Billing screen can export 30-day usage CSV
+- Billing current-period summary shows provider cost, billable revenue, and gross margin
 
 ## Phase 8: Request Logs And Debugging
 
@@ -332,6 +397,19 @@ Acceptance criteria:
 - Alerts fire when thresholds are crossed
 - Alerts include useful debugging context
 
+Status: implemented for threshold-based alert policy evaluation.
+
+Implemented:
+
+- `GET /orgs/{organization_id}/alert-policies`
+- `POST /orgs/{organization_id}/alert-policies`
+- `PUT /orgs/{organization_id}/alert-policies/{policy_id}`
+- `POST /orgs/{organization_id}/alerts/evaluate`
+- `GET /orgs/{organization_id}/alert-events`
+- Budget, error-rate, latency, and provider-failure alert metrics
+- Alert events include metric value, threshold, channel, and debugging context
+- Email, Slack, and webhook channel configuration fields
+
 ## Phase 12: Advanced Routing
 
 Goal: make the gateway smarter than direct provider usage.
@@ -351,6 +429,20 @@ Acceptance criteria:
 - Routing policies are configurable per model alias
 - Provider failures can temporarily remove a provider from routing
 - Customers can run controlled traffic experiments
+
+Status: implemented for org-scoped configurable routing aliases.
+
+Implemented:
+
+- `GET /orgs/{organization_id}/routing/model-aliases`
+- `PUT /orgs/{organization_id}/routing/model-aliases/{alias}`
+- Org-specific model aliases override static config aliases
+- Fallback routing strategy
+- Weighted routing strategy
+- Cheapest-provider routing strategy
+- Fastest strategy placeholder using configured target order
+- Configurable fallback targets with priority and weight
+- Gateway resolves org routing policies before static YAML config
 
 ## Phase 13: Enterprise Readiness
 
@@ -372,6 +464,19 @@ Acceptance criteria:
 - Enterprise admins can manage users centrally
 - Security-sensitive actions are audit logged
 - Customers can configure retention and privacy controls
+
+Status: implemented for first enterprise control-plane foundations.
+
+Implemented:
+
+- `GET /orgs/{organization_id}/enterprise/settings`
+- `PUT /orgs/{organization_id}/enterprise/settings`
+- `GET /orgs/{organization_id}/audit-logs`
+- Gateway IP allowlist enforcement for API key traffic
+- No-log mode configuration field
+- Data retention days configuration field
+- SSO enabled configuration field
+- Enterprise settings updates are audit logged
 
 ## Recommended Build Order
 

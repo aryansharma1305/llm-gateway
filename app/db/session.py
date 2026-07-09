@@ -18,6 +18,7 @@ from app.db.models import (
     ProviderRate,
     User,
 )
+from app.services.credential_vault import encrypt_provider_secret
 
 settings = get_settings()
 engine = create_async_engine(settings.database_url, future=True)
@@ -232,7 +233,7 @@ async def seed_provider_credentials() -> None:
                     ProviderCredential.provider == provider,
                 )
             )
-            encrypted_api_key = f"dev-plaintext:{api_key}"
+            encrypted_api_key = encrypt_provider_secret(api_key)
             if existing:
                 existing.encrypted_api_key = encrypted_api_key
                 existing.base_url = base_urls.get(provider)
@@ -262,6 +263,8 @@ async def _ensure_sqlite_saas_columns(conn) -> None:
             _add_column_if_missing(sync_conn, "api_keys", "prefix", "VARCHAR(24) DEFAULT 'dev'")
             _add_column_if_missing(sync_conn, "api_keys", "tokens_per_day", "INTEGER")
             _add_column_if_missing(sync_conn, "api_keys", "monthly_cost_limit_usd", "NUMERIC(12, 6)")
+            _add_column_if_missing(sync_conn, "api_keys", "model_allowlist", "TEXT")
+            _add_column_if_missing(sync_conn, "api_keys", "provider_allowlist", "TEXT")
             _add_column_if_missing(sync_conn, "api_keys", "created_by_user_id", "VARCHAR(36)")
             _add_column_if_missing(sync_conn, "api_keys", "revoked_at", "DATETIME")
         if "llm_requests" in tables:
@@ -273,6 +276,15 @@ async def _ensure_sqlite_saas_columns(conn) -> None:
         if "provider_attempts" in tables:
             _add_column_if_missing(sync_conn, "provider_attempts", "organization_id", "VARCHAR(36)")
             _add_column_if_missing(sync_conn, "provider_attempts", "request_log_id", "VARCHAR(36)")
+        if "model_aliases" in tables:
+            _add_column_if_missing(sync_conn, "model_aliases", "routing_strategy", "VARCHAR(40) DEFAULT 'fallback'")
+        if "model_fallbacks" in tables:
+            _add_column_if_missing(sync_conn, "model_fallbacks", "weight", "INTEGER DEFAULT 100")
+        if "organizations" in tables:
+            _add_column_if_missing(sync_conn, "organizations", "ip_allowlist", "TEXT")
+            _add_column_if_missing(sync_conn, "organizations", "no_log_mode", "BOOLEAN DEFAULT 0")
+            _add_column_if_missing(sync_conn, "organizations", "data_retention_days", "INTEGER DEFAULT 90")
+            _add_column_if_missing(sync_conn, "organizations", "sso_enabled", "BOOLEAN DEFAULT 0")
 
     await conn.run_sync(add_missing_columns)
 

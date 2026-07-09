@@ -16,7 +16,9 @@ from app.redis_client import get_redis
 from app.routes.models import get_model_router
 from app.schemas import ChatCompletionRequest, ChatCompletionResponse
 from app.services.cache import build_cache_key, get_cached_response, set_cached_response
+from app.services.advanced_routing import resolve_org_route_chain
 from app.services.cost_tracker import calculate_cost, get_provider_rate
+from app.services.credential_vault import load_runtime_provider_credentials
 from app.services.fallback import AllProvidersFailed, call_stream_with_fallback, call_with_fallback
 from app.services.guardrails import evaluate_guardrails, redact_messages
 from app.services.logger import log_llm_request, log_provider_attempt
@@ -38,22 +40,56 @@ async def chat_completions(
 ) -> ChatCompletionResponse:
     await enforce_rate_limit(response=response, api_key=api_key, session=session, redis=redis)
 
-    try:
-        route_targets = model_router.resolve_chain(payload.model)
-    except KeyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unknown model alias: {payload.model}",
-        ) from exc
-
-    primary_target = route_targets[0]
-
     started = perf_counter()
     organization_id = api_key.organization_id
     request_id = getattr(request.state, "request_id", None)
     options = payload.model_dump(exclude={"model", "messages", "stream"}, exclude_none=True)
     messages = [message.model_dump() for message in payload.messages]
-    cache_key = f"org:{organization_id}:{build_cache_key(payload)}"
+    route_targets = await resolve_org_route_chain(
+        session,
+        organization_id=organization_id,
+        alias=payload.model,
+        model_router=model_router,
+    )
+    if route_targets is None:
+        try:
+            route_targets = model_router.resolve_chain(payload.model)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown model alias: {payload.model}",
+            ) from exc
+
+    primary_target = route_targets[0]
+    allowlist_error = _api_key_allowlist_error(api_key=api_key, model_alias=payload.model, route_targets=route_targets)
+    if allowlist_error:
+        latency_ms = int((perf_counter() - started) * 1000)
+        await log_llm_request(
+            organization_id=organization_id,
+            api_key_id=api_key.id,
+            request_id=request_id,
+            model_alias=payload.model,
+            provider=primary_target.provider_name,
+            provider_model=primary_target.provider_model,
+            input_tokens=_count_prompt_tokens(messages),
+            output_tokens=0,
+            estimated_cost_usd=Decimal("0"),
+            latency_ms=latency_ms,
+            cache_hit=False,
+            fallback_used=False,
+            status="blocked",
+            error_message=allowlist_error,
+            redacted_request=redact_messages(messages),
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=allowlist_error)
+
+    route_targets = _filter_targets_by_provider_allowlist(api_key, route_targets)
+    primary_target = route_targets[0]
+    provider_credentials = await load_runtime_provider_credentials(
+        session,
+        organization_id=organization_id,
+    )
+    cache_key = f"org:{organization_id}:key:{api_key.id}:{build_cache_key(payload)}"
     cache_mode = request.headers.get("X-Cache-Mode", "").lower()
 
     guardrail_decision = await evaluate_guardrails(
@@ -125,6 +161,7 @@ async def chat_completions(
             request_id=request_id,
             started=started,
             session=session,
+            provider_credentials=provider_credentials,
         )
 
     try:
@@ -132,6 +169,7 @@ async def chat_completions(
             targets=route_targets,
             messages=messages,
             options=options,
+            provider_credentials=provider_credentials,
         )
     except AllProvidersFailed as exc:
         latency_ms = int((perf_counter() - started) * 1000)
@@ -242,6 +280,7 @@ async def _stream_chat_completions(
     request_id: str | None,
     started: float,
     session: AsyncSession,
+    provider_credentials: dict | None = None,
 ) -> StreamingResponse:
     options = payload.model_dump(exclude={"model", "messages", "stream"}, exclude_none=True)
     messages = [message.model_dump() for message in payload.messages]
@@ -252,6 +291,7 @@ async def _stream_chat_completions(
             targets=route_targets,
             messages=messages,
             options=options,
+            provider_credentials=provider_credentials,
         )
     except AllProvidersFailed as exc:
         latency_ms = int((perf_counter() - started) * 1000)
@@ -376,3 +416,40 @@ def _append_chunk_text(streamed_text: list[str], chunk) -> None:
 
 def _count_prompt_tokens(messages: list[dict[str, str]]) -> int:
     return sum(len(message.get("content", "").split()) for message in messages)
+
+
+def _api_key_allowlist_error(*, api_key: ApiKey, model_alias: str, route_targets) -> str | None:
+    model_allowlist = _parse_allowlist(api_key.model_allowlist)
+    if model_allowlist:
+        allowed_models = {item.lower() for item in model_allowlist}
+        target_models = {target.provider_model.lower() for target in route_targets}
+        if model_alias.lower() not in allowed_models and not target_models.intersection(allowed_models):
+            return "API key is not allowed to use this model."
+
+    provider_allowlist = _parse_allowlist(api_key.provider_allowlist)
+    if provider_allowlist:
+        allowed_providers = {item.lower() for item in provider_allowlist}
+        if not any(target.provider_name.lower() in allowed_providers for target in route_targets):
+            return "API key is not allowed to use any provider for this model."
+
+    return None
+
+
+def _filter_targets_by_provider_allowlist(api_key: ApiKey, route_targets):
+    provider_allowlist = _parse_allowlist(api_key.provider_allowlist)
+    if not provider_allowlist:
+        return route_targets
+    allowed_providers = {item.lower() for item in provider_allowlist}
+    return [target for target in route_targets if target.provider_name.lower() in allowed_providers]
+
+
+def _parse_allowlist(value: str | None) -> list[str]:
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return [item.strip() for item in value.split(",") if item.strip()]
+    if not isinstance(parsed, list):
+        return []
+    return [str(item).strip() for item in parsed if str(item).strip()]

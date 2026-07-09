@@ -12,6 +12,7 @@ import {
   CircleHelp,
   Command,
   CreditCard,
+  ExternalLink,
   Eye,
   Gauge,
   Grid2X2,
@@ -29,6 +30,7 @@ import {
   Shield,
   ShieldCheck,
   Upload,
+  Wallet,
   X
 } from "lucide-react";
 import {
@@ -87,22 +89,28 @@ type DashboardSummary = {
   by_provider: Array<UsageRow & { provider: string }>;
   by_team: Array<UsageRow & { team: string }>;
   by_model: Array<UsageRow & { model_alias: string }>;
-  api_keys: Array<{
-    id: string;
-    name: string;
-    team: string;
-    prefix: string;
-    enabled: boolean;
-    requests_per_minute: number;
-    requests_per_day: number;
-    daily_cost_limit_usd: string;
-  }>;
+  api_keys: ApiKeySummary[];
   providers: Array<{
     provider: string;
     enabled: boolean;
     base_url: string | null;
     configured: boolean;
   }>;
+};
+
+type ApiKeySummary = {
+  id: string;
+  name: string;
+  team: string;
+  prefix: string;
+  enabled: boolean;
+  requests_per_minute: number;
+  requests_per_day: number;
+  tokens_per_day?: number | null;
+  daily_cost_limit_usd: string;
+  monthly_cost_limit_usd?: string | null;
+  model_allowlist?: string[];
+  provider_allowlist?: string[];
 };
 
 type RequestLog = {
@@ -161,6 +169,88 @@ type GuardrailForm = {
   block_secrets: boolean;
   blocked_keywords: string;
   max_prompt_chars: string;
+};
+
+type BillingPlan = {
+  id: string;
+  name: string;
+  monthly_price_usd: number | null;
+  monthly_request_limit: number | null;
+  monthly_cost_limit_usd: string | null;
+  api_key_limit: number | null;
+  provider_limit: number | null;
+  seat_limit: number | null;
+  features: string[];
+};
+
+type BillingSummary = {
+  organization: {
+    id: string;
+    name: string;
+    slug: string;
+    plan: string;
+    billing_status: string;
+    stripe_customer_id: string | null;
+    stripe_subscription_id: string | null;
+  };
+  current_plan: BillingPlan;
+  plans: BillingPlan[];
+  period: { start: string; end: string };
+  usage: {
+    requests: number;
+    cost_usd: string;
+    provider_cost_usd: string;
+    billable_cost_usd: string;
+    gross_margin_usd: string;
+    api_keys: number;
+    provider_credentials: number;
+  };
+  limits: {
+    monthly_requests: number | null;
+    monthly_cost_usd: string | null;
+    api_keys: number | null;
+    provider_credentials: number | null;
+    seats: number | null;
+  };
+  utilization: {
+    requests: number;
+    cost: number;
+    api_keys: number;
+    provider_credentials: number;
+  };
+};
+
+type AlertPolicy = {
+  id: string;
+  name: string;
+  metric: string;
+  threshold: string;
+  window_minutes: number;
+  channel: string;
+  target: string | null;
+  enabled: boolean;
+  last_triggered_at: string | null;
+  created_at: string;
+};
+
+type AlertEvent = {
+  id: string;
+  policy_id: string;
+  metric: string;
+  value: string;
+  threshold: string;
+  channel: string;
+  status: string;
+  details: Record<string, unknown>;
+  created_at: string;
+};
+
+type EnterpriseSettings = {
+  organization_id: string;
+  ip_allowlist: string[];
+  no_log_mode: boolean;
+  data_retention_days: number;
+  sso_enabled: boolean;
 };
 
 type View = "overview" | "apiKeys" | "providers" | "logs" | "guardrails" | "billing" | "alerts" | "settings";
@@ -531,13 +621,26 @@ function GatewayApp({
           {view === "overview" ? (
             <OverviewScreen key="overview" summary={summary} days={days} setDays={setDays} />
           ) : view === "apiKeys" ? (
-            <ApiKeysScreen key="apiKeys" summary={summary} onCreate={() => setShowKeyDrawer(true)} />
+            <ApiKeysScreen
+              key="apiKeys"
+              summary={summary}
+              organizationId={selectedOrgId}
+              token={session.access_token}
+              onCreate={() => setShowKeyDrawer(true)}
+              onSaved={refreshDashboard}
+            />
           ) : view === "providers" ? (
             <ProvidersScreen key="providers" summary={summary} onAdd={() => setShowProviderModal(true)} />
           ) : view === "logs" ? (
             <LogsScreen key="logs" organizationId={selectedOrgId} token={session.access_token} />
           ) : view === "guardrails" ? (
             <GuardrailsScreen key="guardrails" organizationId={selectedOrgId} token={session.access_token} />
+          ) : view === "billing" ? (
+            <BillingScreen key="billing" organizationId={selectedOrgId} token={session.access_token} />
+          ) : view === "alerts" ? (
+            <AlertsScreen key="alerts" organizationId={selectedOrgId} token={session.access_token} />
+          ) : view === "settings" ? (
+            <EnterpriseSettingsScreen key="settings" organizationId={selectedOrgId} token={session.access_token} />
           ) : (
             <PlaceholderScreen key={view} view={view} />
           )}
@@ -686,8 +789,61 @@ function OverviewScreen({
   );
 }
 
-function ApiKeysScreen({ summary, onCreate }: { summary: DashboardSummary | null; onCreate: () => void }) {
-  const rows = buildKeyRows(summary);
+function ApiKeysScreen({
+  summary,
+  organizationId,
+  token,
+  onCreate,
+  onSaved
+}: {
+  summary: DashboardSummary | null;
+  organizationId: string;
+  token: string;
+  onCreate: () => void;
+  onSaved: () => void;
+}) {
+  const keys = summary?.api_keys ?? [];
+  const [editing, setEditing] = useState<ApiKeySummary | null>(null);
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editing) return;
+    setSaving(true);
+    setMessage("");
+    const form = new FormData(event.currentTarget);
+    const response = await fetch(`/orgs/${organizationId}/api-keys/${editing.id}`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        name: String(form.get("name") || editing.name),
+        team: String(form.get("team") || editing.team),
+        enabled: form.get("enabled") === "on",
+        requests_per_minute: Number(form.get("requests_per_minute") || editing.requests_per_minute),
+        requests_per_day: Number(form.get("requests_per_day") || editing.requests_per_day),
+        tokens_per_day: String(form.get("tokens_per_day") || "").trim() ? Number(form.get("tokens_per_day")) : null,
+        daily_cost_limit_usd: Number(String(form.get("daily_cost_limit_usd") || "0").replace(/[$,\s]/g, "")),
+        monthly_cost_limit_usd: String(form.get("monthly_cost_limit_usd") || "").trim()
+          ? Number(String(form.get("monthly_cost_limit_usd")).replace(/[$,\s]/g, ""))
+          : null,
+        model_allowlist: splitAllowlist(String(form.get("model_allowlist") || "")),
+        provider_allowlist: splitAllowlist(String(form.get("provider_allowlist") || ""))
+      })
+    });
+    setSaving(false);
+    if (!response.ok) {
+      setMessage(`Could not update key (${response.status}).`);
+      return;
+    }
+    setMessage("API key updated.");
+    setEditing(null);
+    onSaved();
+  }
+
   return (
     <motion.div className={styles.pageContent} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
       <div className={styles.pageHeader}>
@@ -700,9 +856,119 @@ function ApiKeysScreen({ summary, onCreate }: { summary: DashboardSummary | null
           New Key
         </button>
       </div>
-      <Card className={styles.tableCard}>
-        <DataTable columns={["Key Name", "Prefix", "Requests", "Cost", "Last Used"]} rows={rows.map((row, index) => [row.name, `gw_live_${index + 1}a8f...`, row.requests, row.cost, row.lastUsed])} keyIcon />
-      </Card>
+      {message ? <div className={message.includes("Could not") ? styles.errorAlert : styles.successAlert}>{message}</div> : null}
+      <section className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
+        <Card className="overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead className="bg-[#f0f2ff] text-xs uppercase tracking-wide text-slate-600">
+                <tr>
+                  <th className="border-b border-gateway-line px-4 py-3">Key</th>
+                  <th className="border-b border-gateway-line px-4 py-3">Prefix</th>
+                  <th className="border-b border-gateway-line px-4 py-3">Limits</th>
+                  <th className="border-b border-gateway-line px-4 py-3">Allowlists</th>
+                  <th className="border-b border-gateway-line px-4 py-3">Status</th>
+                  <th className="border-b border-gateway-line px-4 py-3"></th>
+                </tr>
+              </thead>
+              <tbody>
+                {(keys.length ? keys : []).map((key) => (
+                  <tr key={key.id} className={editing?.id === key.id ? "bg-indigo-50" : ""}>
+                    <td className="border-b border-slate-200 px-4 py-3">
+                      <div className="flex items-center gap-2">
+                        <KeyRound size={16} />
+                        <div>
+                          <strong>{key.name}</strong>
+                          <span className="block text-xs text-gateway-muted">{key.team}</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="border-b border-slate-200 px-4 py-3 font-mono text-xs">{key.prefix}...</td>
+                    <td className="border-b border-slate-200 px-4 py-3 text-xs">
+                      {key.requests_per_minute.toLocaleString()}/min · {key.requests_per_day.toLocaleString()}/day
+                    </td>
+                    <td className="border-b border-slate-200 px-4 py-3 text-xs text-slate-600">
+                      <span className="block">Models: {displayAllowlist(key.model_allowlist)}</span>
+                      <span className="block">Providers: {displayAllowlist(key.provider_allowlist)}</span>
+                    </td>
+                    <td className="border-b border-slate-200 px-4 py-3">
+                      <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${key.enabled ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+                        {key.enabled ? "Active" : "Disabled"}
+                      </span>
+                    </td>
+                    <td className="border-b border-slate-200 px-4 py-3 text-right">
+                      <button className={styles.secondaryAction} type="button" onClick={() => setEditing(key)}>
+                        Edit
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {!keys.length ? <div className="p-6 text-sm text-gateway-muted">No API keys yet. Create one to route traffic through the gateway.</div> : null}
+        </Card>
+
+        <Card className="p-5">
+          {editing ? (
+            <form className="grid gap-4" onSubmit={submit}>
+              <div>
+                <h2 className="text-xl font-bold">Edit API key</h2>
+                <p className="mt-1 text-sm text-gateway-muted">Update metadata, rate limits, and route access rules.</p>
+              </div>
+              <label className={styles.drawerField}>
+                <span>Name</span>
+                <input name="name" defaultValue={editing.name} />
+              </label>
+              <label className={styles.drawerField}>
+                <span>Team</span>
+                <input name="team" defaultValue={editing.team} />
+              </label>
+              <label className="flex items-center justify-between rounded-lg border border-gateway-line bg-white px-3 py-3 text-sm">
+                <span>Enabled</span>
+                <input name="enabled" type="checkbox" defaultChecked={editing.enabled} />
+              </label>
+              <div className={styles.inputPair}>
+                <InputWithSuffix name="requests_per_minute" value={String(editing.requests_per_minute)} suffix="/min" />
+                <InputWithSuffix name="requests_per_day" value={String(editing.requests_per_day)} suffix="/day" />
+              </div>
+              <div className={styles.inputPair}>
+                <InputWithSuffix name="daily_cost_limit_usd" value={editing.daily_cost_limit_usd} suffix="/day" />
+                <InputWithSuffix name="monthly_cost_limit_usd" value={editing.monthly_cost_limit_usd ?? ""} suffix="/mo" />
+              </div>
+              <label className={styles.drawerField}>
+                <span>Token Limit Per Day</span>
+                <input name="tokens_per_day" defaultValue={editing.tokens_per_day ?? ""} />
+              </label>
+              <label className={styles.drawerField}>
+                <span>Model Allowlist</span>
+                <textarea className="min-h-20 resize-y rounded-lg border border-gateway-line px-3 py-2 text-sm" name="model_allowlist" defaultValue={(editing.model_allowlist ?? []).join("\n")} />
+              </label>
+              <label className={styles.drawerField}>
+                <span>Provider Allowlist</span>
+                <textarea className="min-h-20 resize-y rounded-lg border border-gateway-line px-3 py-2 text-sm" name="provider_allowlist" defaultValue={(editing.provider_allowlist ?? []).join("\n")} />
+              </label>
+              <div className="flex justify-end gap-3">
+                <button className={styles.textButton} type="button" onClick={() => setEditing(null)}>
+                  Cancel
+                </button>
+                <button className={styles.createButton} type="submit" disabled={saving}>
+                  {saving ? <Activity size={17} className={styles.spin} /> : <Save size={17} />}
+                  {saving ? "Saving..." : "Save"}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="grid min-h-80 place-items-center text-center text-gateway-muted">
+              <div>
+                <KeyRound className="mx-auto text-gateway-violet" size={34} />
+                <h2 className="mt-4 text-xl font-bold text-gateway-ink">Select a key</h2>
+                <p className="mt-2 text-sm">Edit name, limits, and model/provider allowlists.</p>
+              </div>
+            </div>
+          )}
+        </Card>
+      </section>
     </motion.div>
   );
 }
@@ -1233,6 +1499,486 @@ function emptyGuardrailForm(): GuardrailForm {
     blocked_keywords: "classified\ninternal-only\ncredential dump",
     max_prompt_chars: "12000"
   };
+}
+
+function BillingScreen({ organizationId, token }: { organizationId: string; token: string }) {
+  const [summary, setSummary] = useState<BillingSummary | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busyPlan, setBusyPlan] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    void loadBilling();
+  }, [organizationId, token]);
+
+  async function loadBilling() {
+    setLoading(true);
+    setMessage("");
+    const response = await fetch(`/orgs/${organizationId}/billing/summary`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    setLoading(false);
+    if (!response.ok) {
+      setMessage(`Could not load billing (${response.status}).`);
+      return;
+    }
+    setSummary((await response.json()) as BillingSummary);
+  }
+
+  async function startCheckout(plan: string) {
+    setBusyPlan(plan);
+    setMessage("");
+    const response = await fetch(`/orgs/${organizationId}/billing/checkout`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ plan })
+    });
+    setBusyPlan("");
+    if (!response.ok) {
+      setMessage(`Could not start checkout (${response.status}). Owner access is required.`);
+      return;
+    }
+    const body = (await response.json()) as { url: string; provider: string };
+    setMessage(body.provider === "development" ? "Development checkout link created. Add Stripe keys for live checkout." : "Redirecting to Stripe checkout.");
+    window.open(body.url, "_blank", "noopener,noreferrer");
+  }
+
+  async function openPortal() {
+    setBusyPlan("portal");
+    setMessage("");
+    const response = await fetch(`/orgs/${organizationId}/billing/portal`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    setBusyPlan("");
+    if (!response.ok) {
+      setMessage(`Could not open portal (${response.status}). Owner access is required.`);
+      return;
+    }
+    const body = (await response.json()) as { url: string; provider: string };
+    setMessage(body.provider === "development" ? "Development billing portal link created." : "Opening Stripe billing portal.");
+    window.open(body.url, "_blank", "noopener,noreferrer");
+  }
+
+  async function exportUsage() {
+    setBusyPlan("export");
+    setMessage("");
+    const response = await fetch(`/orgs/${organizationId}/usage/export?days=30`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    setBusyPlan("");
+    if (!response.ok) {
+      setMessage(`Could not export usage (${response.status}).`);
+      return;
+    }
+    const blob = await response.blob();
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `gateway-usage-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
+    setMessage("Usage export generated.");
+  }
+
+  const plans = summary?.plans ?? [];
+
+  return (
+    <motion.div className={styles.pageContent} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      <div className={styles.pageHeader}>
+        <div>
+          <h1>Billing</h1>
+          <p>Manage subscription status, plan limits, and billing-period usage.</p>
+        </div>
+        <button className={styles.createButton} type="button" onClick={openPortal} disabled={busyPlan === "portal"}>
+          {busyPlan === "portal" ? <Activity size={18} className={styles.spin} /> : <ExternalLink size={18} />}
+          Billing Portal
+        </button>
+      </div>
+
+      {message ? <div className={message.includes("Could not") ? styles.errorAlert : styles.successAlert}>{message}</div> : null}
+
+      <section className="grid gap-4 xl:grid-cols-4">
+        <Card className="p-5">
+          <p className="text-xs font-bold uppercase tracking-wide text-gateway-muted">Current plan</p>
+          <strong className="mt-2 block text-3xl">{summary?.current_plan.name ?? "Loading"}</strong>
+          <span className="mt-2 block text-sm text-gateway-muted">{titleCase(summary?.organization.billing_status ?? "loading")}</span>
+        </Card>
+        <UsageLimitCard label="Requests" value={summary?.usage.requests ?? 0} limit={summary?.limits.monthly_requests ?? null} utilization={summary?.utilization.requests ?? 0} />
+        <UsageLimitCard label="Spend" value={Number(summary?.usage.cost_usd ?? 0)} limit={summary?.limits.monthly_cost_usd ? Number(summary.limits.monthly_cost_usd) : null} utilization={summary?.utilization.cost ?? 0} money />
+        <UsageLimitCard label="API Keys" value={summary?.usage.api_keys ?? 0} limit={summary?.limits.api_keys ?? null} utilization={summary?.utilization.api_keys ?? 0} />
+      </section>
+
+      <section className="grid gap-6 xl:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
+        <Card className="p-5">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="text-xl font-bold">Billing period</h2>
+              <p className="mt-1 text-sm text-gateway-muted">
+                {summary ? `${formatDate(summary.period.start)} - ${formatDate(summary.period.end)}` : "Loading period..."}
+              </p>
+            </div>
+            <span className="grid h-11 w-11 place-items-center rounded-lg bg-indigo-50 text-gateway-violet">
+              <Wallet size={23} />
+            </span>
+          </div>
+          <div className="mt-6 grid gap-3 text-sm">
+            <BillingFact label="Provider credentials" value={limitText(summary?.usage.provider_credentials ?? 0, summary?.limits.provider_credentials ?? null)} />
+            <BillingFact label="Provider cost" value={`$${formatMoney(Number(summary?.usage.provider_cost_usd ?? 0))}`} />
+            <BillingFact label="Billable revenue" value={`$${formatMoney(Number(summary?.usage.billable_cost_usd ?? 0))}`} />
+            <BillingFact label="Gross margin" value={`$${formatMoney(Number(summary?.usage.gross_margin_usd ?? 0))}`} />
+            <BillingFact label="Seats" value={summary?.limits.seats ? `${summary.limits.seats} included` : "Unlimited"} />
+            <BillingFact label="Stripe customer" value={summary?.organization.stripe_customer_id ?? "Not created yet"} />
+            <BillingFact label="Subscription" value={summary?.organization.stripe_subscription_id ?? "No active subscription"} />
+          </div>
+          <button className={`${styles.secondaryAction} mt-5 w-full justify-center`} type="button" onClick={() => void exportUsage()} disabled={busyPlan === "export"}>
+            {busyPlan === "export" ? <Activity size={17} className={styles.spin} /> : <Upload size={17} />}
+            Export 30d Usage CSV
+          </button>
+        </Card>
+
+        <Card className="overflow-hidden">
+          <div className="flex items-center justify-between border-b border-gateway-line p-5">
+            <div>
+              <h2 className="text-xl font-bold">Plans</h2>
+              <p className="mt-1 text-sm text-gateway-muted">Checkout uses Stripe when credentials and price IDs are configured.</p>
+            </div>
+            <button className={styles.secondaryAction} type="button" onClick={() => void loadBilling()}>
+              {loading ? <Activity size={17} className={styles.spin} /> : <Search size={17} />}
+              Refresh
+            </button>
+          </div>
+          <div className="grid gap-4 p-5 lg:grid-cols-2">
+            {plans.map((plan) => {
+              const active = plan.id === summary?.organization.plan;
+              const paid = plan.id !== "free";
+              return (
+                <div key={plan.id} className={`rounded-xl border p-4 ${active ? "border-gateway-violet bg-indigo-50/70" : "border-gateway-line bg-white"}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-lg font-bold">{plan.name}</h3>
+                      <p className="mt-1 text-sm text-gateway-muted">{planPrice(plan)}</p>
+                    </div>
+                    {active ? <span className="rounded-full bg-gateway-violet px-2.5 py-1 text-xs font-bold text-white">Current</span> : null}
+                  </div>
+                  <div className="mt-4 grid gap-2 text-sm text-slate-700">
+                    {plan.features.map((feature) => (
+                      <div key={feature} className="flex items-center gap-2">
+                        <CheckCircle2 size={15} className="text-emerald-600" />
+                        <span>{feature}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    className={`mt-5 h-10 w-full rounded-lg text-sm font-bold ${active ? "bg-white text-gateway-violet" : "bg-gateway-violet text-white"}`}
+                    type="button"
+                    disabled={active || !paid || Boolean(busyPlan)}
+                    onClick={() => void startCheckout(plan.id)}
+                  >
+                    {busyPlan === plan.id ? "Starting..." : active ? "Active plan" : paid ? "Upgrade" : "Included"}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      </section>
+    </motion.div>
+  );
+}
+
+function UsageLimitCard({
+  label,
+  value,
+  limit,
+  utilization,
+  money
+}: {
+  label: string;
+  value: number;
+  limit: number | null;
+  utilization: number;
+  money?: boolean;
+}) {
+  return (
+    <Card className="p-5">
+      <p className="text-xs font-bold uppercase tracking-wide text-gateway-muted">{label}</p>
+      <strong className="mt-2 block text-3xl">{money ? `$${formatMoney(value)}` : value.toLocaleString()}</strong>
+      <span className="mt-2 block text-sm text-gateway-muted">{limit === null ? "Unlimited" : `of ${money ? `$${formatMoney(limit)}` : limit.toLocaleString()}`}</span>
+      <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100">
+        <span className="block h-full rounded-full bg-gateway-violet" style={{ width: `${Math.round(utilization * 100)}%` }} />
+      </div>
+    </Card>
+  );
+}
+
+function BillingFact({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+      <span className="text-gateway-muted">{label}</span>
+      <strong className="break-all text-right">{value}</strong>
+    </div>
+  );
+}
+
+function planPrice(plan: BillingPlan) {
+  if (plan.monthly_price_usd === null) return "Custom pricing";
+  if (plan.monthly_price_usd === 0) return "Free";
+  return `$${plan.monthly_price_usd}/month`;
+}
+
+function limitText(value: number, limit: number | null) {
+  return limit === null ? `${value.toLocaleString()} / unlimited` : `${value.toLocaleString()} / ${limit.toLocaleString()}`;
+}
+
+function AlertsScreen({ organizationId, token }: { organizationId: string; token: string }) {
+  const [policies, setPolicies] = useState<AlertPolicy[]>([]);
+  const [events, setEvents] = useState<AlertEvent[]>([]);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    void loadAlerts();
+  }, [organizationId, token]);
+
+  async function loadAlerts() {
+    setBusy(true);
+    const [policiesResponse, eventsResponse] = await Promise.all([
+      fetch(`/orgs/${organizationId}/alert-policies`, { headers: { Authorization: `Bearer ${token}` } }),
+      fetch(`/orgs/${organizationId}/alert-events`, { headers: { Authorization: `Bearer ${token}` } })
+    ]);
+    setBusy(false);
+    if (!policiesResponse.ok || !eventsResponse.ok) {
+      setMessage("Could not load alerts.");
+      return;
+    }
+    setPolicies(((await policiesResponse.json()) as { data: AlertPolicy[] }).data);
+    setEvents(((await eventsResponse.json()) as { data: AlertEvent[] }).data);
+  }
+
+  async function createPolicy(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setMessage("");
+    const form = new FormData(event.currentTarget);
+    const response = await fetch(`/orgs/${organizationId}/alert-policies`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: String(form.get("name") || "Budget alert"),
+        metric: String(form.get("metric") || "budget"),
+        threshold: Number(form.get("threshold") || 1),
+        window_minutes: Number(form.get("window_minutes") || 60),
+        channel: String(form.get("channel") || "email"),
+        target: String(form.get("target") || "") || null,
+        enabled: true
+      })
+    });
+    setBusy(false);
+    if (!response.ok) {
+      setMessage(`Could not create alert (${response.status}).`);
+      return;
+    }
+    setMessage("Alert policy created.");
+    event.currentTarget.reset();
+    await loadAlerts();
+  }
+
+  async function evaluate() {
+    setBusy(true);
+    setMessage("");
+    const response = await fetch(`/orgs/${organizationId}/alerts/evaluate`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    setBusy(false);
+    if (!response.ok) {
+      setMessage(`Could not evaluate alerts (${response.status}).`);
+      return;
+    }
+    const body = (await response.json()) as { data: AlertEvent[] };
+    setMessage(`${body.data.length} alert event${body.data.length === 1 ? "" : "s"} triggered.`);
+    await loadAlerts();
+  }
+
+  return (
+    <motion.div className={styles.pageContent} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      <div className={styles.pageHeader}>
+        <div>
+          <h1>Alerts</h1>
+          <p>Configure budget, error, latency, and provider-failure thresholds.</p>
+        </div>
+        <button className={styles.createButton} type="button" onClick={() => void evaluate()} disabled={busy}>
+          {busy ? <Activity size={18} className={styles.spin} /> : <Bell size={18} />}
+          Evaluate
+        </button>
+      </div>
+      {message ? <div className={message.includes("Could not") ? styles.errorAlert : styles.successAlert}>{message}</div> : null}
+      <section className="grid gap-6 xl:grid-cols-[420px_minmax(0,1fr)]">
+        <Card className="p-5">
+          <form className="grid gap-4" onSubmit={createPolicy}>
+            <h2 className="text-xl font-bold">New alert policy</h2>
+            <label className={styles.drawerField}>
+              <span>Name</span>
+              <input name="name" defaultValue="Budget spike" />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className={styles.drawerField}>
+                <span>Metric</span>
+                <select name="metric" className="h-11 rounded-lg border border-gateway-line px-3">
+                  <option value="budget">Budget</option>
+                  <option value="error_rate">Error rate</option>
+                  <option value="latency">Latency</option>
+                  <option value="provider_failures">Provider failures</option>
+                </select>
+              </label>
+              <label className={styles.drawerField}>
+                <span>Channel</span>
+                <select name="channel" className="h-11 rounded-lg border border-gateway-line px-3">
+                  <option value="email">Email</option>
+                  <option value="slack">Slack</option>
+                  <option value="webhook">Webhook</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <InputWithSuffix name="threshold" value="1" suffix="threshold" />
+              <InputWithSuffix name="window_minutes" value="60" suffix="min" />
+            </div>
+            <label className={styles.drawerField}>
+              <span>Target</span>
+              <input name="target" placeholder="ops@example.com or webhook URL" />
+            </label>
+            <button className={styles.createButton} type="submit" disabled={busy}>
+              <Plus size={17} />
+              Create Alert
+            </button>
+          </form>
+        </Card>
+
+        <div className="grid gap-6">
+          <Card className="overflow-hidden">
+            <CardTitle title="Policies" />
+            <div className="grid divide-y divide-slate-200">
+              {policies.length ? policies.map((policy) => (
+                <div key={policy.id} className="grid gap-2 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <strong>{policy.name}</strong>
+                    <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">{policy.metric}</span>
+                  </div>
+                  <p className="text-sm text-gateway-muted">
+                    Threshold {Number(policy.threshold).toLocaleString()} over {policy.window_minutes} min via {policy.channel}
+                  </p>
+                </div>
+              )) : <div className="p-5 text-sm text-gateway-muted">No alert policies yet.</div>}
+            </div>
+          </Card>
+          <Card className="overflow-hidden">
+            <CardTitle title="Recent Events" />
+            <div className="grid divide-y divide-slate-200">
+              {events.length ? events.map((event) => (
+                <div key={event.id} className="grid gap-1 p-4 text-sm">
+                  <div className="flex items-center justify-between">
+                    <strong>{event.metric}</strong>
+                    <span>{formatLogTime(event.created_at)}</span>
+                  </div>
+                  <p className="text-gateway-muted">Value {event.value} crossed threshold {event.threshold}</p>
+                </div>
+              )) : <div className="p-5 text-sm text-gateway-muted">No alert events yet.</div>}
+            </div>
+          </Card>
+        </div>
+      </section>
+    </motion.div>
+  );
+}
+
+function EnterpriseSettingsScreen({ organizationId, token }: { organizationId: string; token: string }) {
+  const [settings, setSettings] = useState<EnterpriseSettings | null>(null);
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [organizationId, token]);
+
+  async function loadSettings() {
+    const response = await fetch(`/orgs/${organizationId}/enterprise/settings`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (!response.ok) {
+      setMessage(`Could not load settings (${response.status}). Owner/admin access is required.`);
+      return;
+    }
+    setSettings((await response.json()) as EnterpriseSettings);
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSaving(true);
+    setMessage("");
+    const form = new FormData(event.currentTarget);
+    const response = await fetch(`/orgs/${organizationId}/enterprise/settings`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ip_allowlist: splitAllowlist(String(form.get("ip_allowlist") || "")),
+        no_log_mode: form.get("no_log_mode") === "on",
+        sso_enabled: form.get("sso_enabled") === "on",
+        data_retention_days: Number(form.get("data_retention_days") || 90)
+      })
+    });
+    setSaving(false);
+    if (!response.ok) {
+      setMessage(`Could not save settings (${response.status}).`);
+      return;
+    }
+    setSettings((await response.json()) as EnterpriseSettings);
+    setMessage("Enterprise settings saved.");
+  }
+
+  return (
+    <motion.div className={styles.pageContent} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      <div className={styles.pageHeader}>
+        <div>
+          <h1>Settings</h1>
+          <p>Enterprise controls for IP access, retention, privacy, and SSO readiness.</p>
+        </div>
+      </div>
+      {message ? <div className={message.includes("Could not") ? styles.errorAlert : styles.successAlert}>{message}</div> : null}
+      <Card className="max-w-3xl p-5">
+        <form className="grid gap-5" onSubmit={save}>
+          <label className={styles.drawerField}>
+            <span>Gateway IP Allowlist</span>
+            <textarea className="min-h-28 resize-y rounded-lg border border-gateway-line px-3 py-2 text-sm" name="ip_allowlist" defaultValue={(settings?.ip_allowlist ?? []).join("\n")} placeholder="One IP per line" />
+          </label>
+          <div className="grid gap-3 rounded-lg border border-gateway-line bg-slate-50 p-4">
+            <label className="flex items-center justify-between rounded-lg bg-white p-3">
+              <span>No-log mode</span>
+              <input name="no_log_mode" type="checkbox" defaultChecked={settings?.no_log_mode ?? false} />
+            </label>
+            <label className="flex items-center justify-between rounded-lg bg-white p-3">
+              <span>SSO enabled</span>
+              <input name="sso_enabled" type="checkbox" defaultChecked={settings?.sso_enabled ?? false} />
+            </label>
+          </div>
+          <label className={styles.drawerField}>
+            <span>Data Retention Days</span>
+            <input name="data_retention_days" defaultValue={settings?.data_retention_days ?? 90} />
+          </label>
+          <button className={styles.createButton} type="submit" disabled={saving}>
+            {saving ? <Activity size={17} className={styles.spin} /> : <Save size={17} />}
+            {saving ? "Saving..." : "Save Settings"}
+          </button>
+        </form>
+      </Card>
+    </motion.div>
+  );
 }
 
 function DetailStat({ label, value }: { label: string; value: string }) {
@@ -1848,6 +2594,25 @@ function formatLogTime(value: string) {
     hour: "2-digit",
     minute: "2-digit"
   }).format(new Date(value));
+}
+
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "2-digit",
+    year: "numeric"
+  }).format(new Date(value));
+}
+
+function splitAllowlist(value: string) {
+  return value
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function displayAllowlist(value?: string[]) {
+  return value?.length ? value.join(", ") : "Any";
 }
 
 function statusBadgeClass(status: string) {

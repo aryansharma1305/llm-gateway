@@ -20,6 +20,10 @@ class Organization(Base):
     billing_status: Mapped[str] = mapped_column(String(40), default="active", nullable=False)
     stripe_customer_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     stripe_subscription_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    ip_allowlist: Mapped[str | None] = mapped_column(Text, nullable=True)
+    no_log_mode: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    data_retention_days: Mapped[int] = mapped_column(Integer, default=90, nullable=False)
+    sso_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     api_keys: Mapped[list["ApiKey"]] = relationship(back_populates="organization")
@@ -81,6 +85,8 @@ class ApiKey(Base):
     tokens_per_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
     daily_cost_limit_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), default=Decimal("25.00"), nullable=False)
     monthly_cost_limit_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    model_allowlist: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider_allowlist: Mapped[str | None] = mapped_column(Text, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -167,6 +173,7 @@ class ModelAlias(Base):
     alias: Mapped[str] = mapped_column(String(120), nullable=False)
     primary_provider: Mapped[str] = mapped_column(String(80), nullable=False)
     primary_model: Mapped[str] = mapped_column(String(160), nullable=False)
+    routing_strategy: Mapped[str] = mapped_column(String(40), default="fallback", nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -181,6 +188,7 @@ class ModelFallback(Base):
     provider: Mapped[str] = mapped_column(String(80), nullable=False)
     model: Mapped[str] = mapped_column(String(160), nullable=False)
     priority: Mapped[int] = mapped_column(Integer, nullable=False)
+    weight: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     model_alias: Mapped[ModelAlias] = relationship(back_populates="fallbacks")
@@ -228,4 +236,35 @@ class AuditLog(Base):
     resource_type: Mapped[str] = mapped_column(String(120), nullable=False)
     resource_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AlertPolicy(Base):
+    __tablename__ = "alert_policies"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    metric: Mapped[str] = mapped_column(String(80), nullable=False)
+    threshold: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    window_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    channel: Mapped[str] = mapped_column(String(40), default="email", nullable=False)
+    target: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AlertEvent(Base):
+    __tablename__ = "alert_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id"), index=True, nullable=False)
+    policy_id: Mapped[str] = mapped_column(ForeignKey("alert_policies.id"), index=True, nullable=False)
+    metric: Mapped[str] = mapped_column(String(80), nullable=False)
+    value: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    threshold: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    channel: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(String(40), default="triggered", nullable=False)
+    details_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -26,16 +26,18 @@ class GeminiProvider(BaseProvider):
         messages: list[dict[str, str]],
         options: dict[str, Any],
     ) -> ChatCompletionResponse:
-        if not self.api_key:
+        api_key = options.get("_gateway_provider_api_key") or self.api_key
+        base_url = (options.get("_gateway_provider_base_url") or self.base_url).rstrip("/")
+        if not api_key:
             raise ProviderError("GEMINI_API_KEY is not configured")
 
         model_path = quote(model, safe="")
-        url = f"{self.base_url}/v1beta/models/{model_path}:generateContent"
+        url = f"{base_url}/v1beta/models/{model_path}:generateContent"
         payload = self._build_payload(messages=messages, options=options)
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(url, params={"key": self.api_key}, json=payload)
+                response = await client.post(url, params={"key": api_key}, json=payload)
                 response.raise_for_status()
         except httpx.HTTPError as exc:
             raise ProviderError(str(exc)) from exc

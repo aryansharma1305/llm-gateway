@@ -14,9 +14,13 @@ from app.routes import (
     health,
     metrics,
     models,
+    saas_alerts,
     saas_auth,
+    saas_billing,
+    saas_enterprise,
     saas_management,
     saas_observability,
+    saas_routing,
 )
 
 
@@ -40,6 +44,10 @@ app.include_router(completions.router)
 app.include_router(admin.router)
 app.include_router(metrics.router)
 app.include_router(saas_auth.router)
+app.include_router(saas_alerts.router)
+app.include_router(saas_billing.router)
+app.include_router(saas_enterprise.router)
 app.include_router(saas_management.router)
 app.include_router(saas_observability.router)
+app.include_router(saas_routing.router)
 app.include_router(customer_dashboard.router)
