@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 :root {
-  --bg: #f7f8fb;
+  --bg: #f8fafc;
   --panel: #ffffff;
   --panel-subtle: #f1f4f8;
   --line: #d9dee8;
@@ -14,7 +14,6 @@
   --blue: #2563eb;
   --red: #b42318;
   --amber: #b54708;
-  --shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
 }
 
 * {
@@ -29,6 +28,10 @@ body {
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   letter-spacing: 0;
+}
+
+body {
+  min-height: 100vh;
 }
 
 button,
@@ -47,4 +50,36 @@ button:disabled {
 
 a {
   color: inherit;
+}
+
+@layer base {
+  :focus-visible {
+    @apply outline-none ring-2 ring-teal-700/30 ring-offset-1;
+  }
+
+  ::selection {
+    @apply bg-teal-100 text-teal-950;
+  }
+}
+
+@layer components {
+  .data-table {
+    @apply w-full border-collapse text-left text-sm;
+  }
+
+  .data-table thead {
+    @apply bg-slate-50;
+  }
+
+  .data-table th {
+    @apply h-10 whitespace-nowrap border-b border-slate-200 px-4 text-[11px] font-semibold uppercase text-slate-500;
+  }
+
+  .data-table td {
+    @apply h-12 border-b border-slate-100 px-4 align-middle text-slate-700;
+  }
+
+  .data-table tbody tr:last-child td {
+    @apply border-b-0;
+  }
 }
