@@ -1,6 +1,9 @@
 import json
+import csv
+import io
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -82,6 +85,48 @@ async def list_audit_logs(
         )
     ).all()
     return {"data": [_audit_response(row) for row in rows]}
+
+
+@router.get("/orgs/{organization_id}/audit-logs/export")
+async def export_audit_logs(
+    organization_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> StreamingResponse:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin"),
+    )
+    rows = (
+        await session.scalars(
+            select(AuditLog)
+            .where(AuditLog.organization_id == organization_id)
+            .order_by(AuditLog.created_at.asc())
+            .limit(50_000)
+        )
+    ).all()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(("id", "created_at", "user_id", "action", "resource_type", "resource_id", "event_hash"))
+    for row in rows:
+        writer.writerow(
+            (
+                row.id,
+                row.created_at.isoformat(),
+                row.user_id or "",
+                row.action,
+                row.resource_type,
+                row.resource_id or "",
+                row.event_hash or "",
+            )
+        )
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="audit-{organization_id}.csv"'},
+    )
 
 
 def _settings_response(organization: Organization) -> EnterpriseSettingsResponse:

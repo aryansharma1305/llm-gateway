@@ -115,6 +115,18 @@ def redact_messages(messages: list[dict[str, Any]]) -> str:
     return json.dumps({"messages": redacted_messages}, separators=(",", ":"))
 
 
+def redact_sensitive_text(value: str | None, *, max_length: int = 2000) -> str | None:
+    if value is None:
+        return None
+    redacted = EMAIL_RE.sub("[redacted-email]", value)
+    redacted = PHONE_RE.sub("[redacted-phone]", redacted)
+    for _, pattern in SECRET_PATTERNS:
+        redacted = pattern.sub("[redacted-secret]", redacted)
+    if len(redacted) > max_length:
+        redacted = f"{redacted[:max_length]}...[truncated]"
+    return redacted
+
+
 def _blocked(policy: GuardrailPolicy, reason: str, matched_rule: str) -> GuardrailDecision:
     return GuardrailDecision(
         allowed=False,

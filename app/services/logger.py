@@ -1,7 +1,10 @@
 from decimal import Decimal
 
-from app.db.models import LlmRequest, ProviderAttempt
+from sqlalchemy import select
+
+from app.db.models import LlmRequest, Organization, ProviderAttempt
 from app.db.session import AsyncSessionLocal
+from app.services.guardrails import redact_sensitive_text
 
 
 async def log_llm_request(
@@ -24,6 +27,11 @@ async def log_llm_request(
     redacted_response: str | None = None,
 ) -> None:
     async with AsyncSessionLocal() as session:
+        no_log_mode = bool(
+            await session.scalar(
+                select(Organization.no_log_mode).where(Organization.id == organization_id)
+            )
+        )
         session.add(
             LlmRequest(
                 organization_id=organization_id,
@@ -40,9 +48,9 @@ async def log_llm_request(
                 cache_hit=cache_hit,
                 fallback_used=fallback_used,
                 status=status,
-                error_message=error_message,
-                redacted_request=redacted_request,
-                redacted_response=redacted_response,
+                error_message=redact_sensitive_text(error_message),
+                redacted_request=None if no_log_mode else redact_sensitive_text(redacted_request),
+                redacted_response=None if no_log_mode else redact_sensitive_text(redacted_response),
             )
         )
         await session.commit()
@@ -69,7 +77,7 @@ async def log_provider_attempt(
                 provider_model=provider_model,
                 status=status,
                 latency_ms=latency_ms,
-                error_message=error_message,
+                error_message=redact_sensitive_text(error_message),
             )
         )
         await session.commit()
