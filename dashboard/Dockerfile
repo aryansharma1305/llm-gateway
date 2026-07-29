@@ -25,7 +25,9 @@ ENV PORT=3000
 
 WORKDIR /app
 RUN addgroup --system --gid 10001 gateway \
-    && adduser --system --uid 10001 --ingroup gateway gateway
+    && adduser --system --uid 10001 --ingroup gateway gateway \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+    && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
 COPY --from=builder --chown=gateway:gateway /app/public ./public
 COPY --from=builder --chown=gateway:gateway /app/.next/standalone ./
