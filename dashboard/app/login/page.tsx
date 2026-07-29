@@ -1,12 +1,12 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { LoaderCircle, Route, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/form";
-import { storeSession } from "@/lib/session";
 import type { Session } from "@/lib/types";
 
 export default function LoginPage() {
@@ -14,6 +14,7 @@ export default function LoginPage() {
   const [signup, setSignup] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [verificationSent, setVerificationSent] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -30,11 +31,13 @@ export default function LoginPage() {
       : {
           email: String(form.get("email") ?? ""),
           password: String(form.get("password") ?? ""),
+          mfa_code: String(form.get("mfa_code") ?? "") || null,
         };
     const response = await fetch(signup ? "/auth/signup" : "/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      credentials: "include",
     });
     setLoading(false);
     if (!response.ok) {
@@ -42,7 +45,11 @@ export default function LoginPage() {
       setError(body.detail ?? `Authentication failed (${response.status})`);
       return;
     }
-    storeSession((await response.json()) as Session);
+    const body = (await response.json()) as Session;
+    if (signup && !body.access_token) {
+      setVerificationSent(true);
+      return;
+    }
     router.replace("/dashboard");
   }
 
@@ -60,7 +67,7 @@ export default function LoginPage() {
             {signup ? "Start routing LLM traffic through one controlled endpoint." : "Manage routing, credentials, usage, and policy controls."}
           </p>
 
-          <form className="mt-8 grid gap-4" onSubmit={submit}>
+          {verificationSent ? <div className="mt-8 border-l-2 border-emerald-600 bg-emerald-50 px-4 py-3 text-sm leading-6 text-emerald-800">Check your email for a single-use verification link, then sign in.</div> : <form className="mt-8 grid gap-4" onSubmit={submit}>
             {signup ? (
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Your name"><Input name="name" autoComplete="name" required /></Field>
@@ -68,13 +75,15 @@ export default function LoginPage() {
               </div>
             ) : null}
             <Field label="Email address"><Input name="email" type="email" autoComplete="email" required /></Field>
-            <Field label="Password"><Input name="password" type="password" minLength={8} autoComplete={signup ? "new-password" : "current-password"} required /></Field>
+            <Field label="Password"><Input name="password" type="password" minLength={12} autoComplete={signup ? "new-password" : "current-password"} required /></Field>
+            {!signup ? <Field label="MFA code" hint="Only required when TOTP is enabled."><Input name="mfa_code" inputMode="numeric" pattern="[0-9]{6}" autoComplete="one-time-code" /></Field> : null}
+            {!signup ? <div className="-mt-2 text-right"><Link className="text-xs font-semibold text-teal-700 hover:text-teal-800" href="/forgot-password">Forgot password?</Link></div> : null}
             {error ? <div className="border-l-2 border-red-600 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</div> : null}
             <Button className="mt-1 w-full" variant="primary" type="submit" disabled={loading}>
               {loading ? <LoaderCircle className="animate-spin" size={16} /> : null}
               {signup ? "Create workspace" : "Sign in"}
             </Button>
-          </form>
+          </form>}
 
           <p className="mt-6 text-center text-sm text-slate-500">
             {signup ? "Already have an account?" : "New to GatewayHQ?"}{" "}
@@ -90,7 +99,7 @@ export default function LoginPage() {
       </section>
 
       <section className="relative hidden overflow-hidden bg-slate-950 lg:block">
-        <Image src="/gateway-neon.png" alt="" fill priority className="object-cover opacity-45" />
+        <Image src="/gateway-neon.png" alt="" fill priority sizes="50vw" className="object-cover opacity-45" />
         <div className="absolute inset-0 bg-slate-950/35" />
         <div className="absolute inset-x-12 bottom-12 max-w-xl text-white">
           <p className="text-xs font-semibold uppercase tracking-widest text-teal-300">LLM control plane</p>

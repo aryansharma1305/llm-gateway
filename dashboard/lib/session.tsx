@@ -4,7 +4,6 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import type { Organization, Session } from "./types";
 
-const SESSION_KEY = "llm_gateway_next_session";
 const ORG_KEY = "llm_gateway_selected_org";
 
 type SessionContextValue = {
@@ -25,24 +24,26 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    const raw = window.localStorage.getItem(SESSION_KEY);
-    if (!raw) {
-      router.replace(`/login?next=${encodeURIComponent(pathname)}`);
-      return;
-    }
-    try {
-      const parsed = JSON.parse(raw) as Session;
-      const storedOrg = window.localStorage.getItem(ORG_KEY);
-      const selected = parsed.organizations.some((org) => org.id === storedOrg)
-        ? storedOrg!
-        : parsed.organizations[0]?.id ?? "";
-      setSession(parsed);
-      setOrganizationIdState(selected);
-      setReady(true);
-    } catch {
-      window.localStorage.removeItem(SESSION_KEY);
-      router.replace("/login");
-    }
+    let active = true;
+    fetch("/auth/me", { credentials: "include" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Unauthenticated");
+        return (await response.json()) as Session;
+      })
+      .then((parsed) => {
+        if (!active) return;
+        const storedOrg = window.localStorage.getItem(ORG_KEY);
+        const selected = parsed.organizations.some((org) => org.id === storedOrg)
+          ? storedOrg!
+          : parsed.organizations[0]?.id ?? "";
+        setSession(parsed);
+        setOrganizationIdState(selected);
+        setReady(true);
+      })
+      .catch(() => {
+        if (active) router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+      });
+    return () => { active = false; };
   }, [pathname, router]);
 
   const value = useMemo<SessionContextValue | null>(() => {
@@ -58,7 +59,15 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         setOrganizationIdState(id);
       },
       signOut: () => {
-        window.localStorage.removeItem(SESSION_KEY);
+        const csrf = document.cookie
+          .split("; ")
+          .find((item) => item.startsWith("gateway_csrf="))
+          ?.split("=")[1];
+        void fetch("/auth/logout", {
+          method: "POST",
+          credentials: "include",
+          headers: csrf ? { "X-CSRF-Token": decodeURIComponent(csrf) } : {},
+        });
         window.localStorage.removeItem(ORG_KEY);
         router.replace("/login");
       },
@@ -83,9 +92,4 @@ export function useSession(): SessionContextValue {
   const value = useContext(SessionContext);
   if (!value) throw new Error("useSession must be used inside SessionProvider");
   return value;
-}
-
-export function storeSession(session: Session): void {
-  window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
-  if (session.organizations[0]) window.localStorage.setItem(ORG_KEY, session.organizations[0].id);
 }

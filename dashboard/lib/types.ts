@@ -6,8 +6,8 @@ export type Organization = {
 };
 
 export type Session = {
-  access_token: string;
-  token_type: string;
+  access_token?: string | null;
+  token_type?: string;
   user: {
     id: string;
     email: string;
