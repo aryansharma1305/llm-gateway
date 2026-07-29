@@ -82,12 +82,25 @@ Phase 8 adds production hardening:
 ## Quick Start
 
 ```bash
-python -m venv .venv
+python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 redis-server
 uvicorn app.main:app --reload
+```
+
+`requirements.txt` is the exact Python lock generated from `requirements.in`. With `uv`, recreate and sync the environment with:
+
+```bash
+uv venv --python 3.11 .venv
+uv pip sync requirements.txt --python .venv/bin/python
+```
+
+Regenerate the lock only when intentionally updating dependencies:
+
+```bash
+uv pip compile requirements.in --python-version 3.11 --output-file requirements.txt
 ```
 
 If you prefer Docker for Redis:
@@ -117,7 +130,7 @@ Run the Next.js dashboard locally:
 
 ```bash
 cd dashboard
-npm install
+npm ci
 npm run dev
 ```
 
@@ -193,18 +206,25 @@ curl -s http://127.0.0.1:8000/auth/signup \
   }'
 ```
 
-## Docker Compose
+## Local Docker Compose
 
 ```bash
 cp .env.example .env
 docker compose up --build
 ```
 
-The Compose stack starts:
+Compose is for local development only. It starts:
 
 - `gateway` on port `8000`
 - `redis` on port `6379`
 - `postgres` on port `5432`
+
+Build the hardened production images separately:
+
+```bash
+docker build -f Dockerfile.api -t llm-gateway-api .
+docker build -f dashboard/Dockerfile -t llm-gateway-dashboard dashboard
+```
 
 ## Migrations
 
@@ -221,3 +241,5 @@ pytest
 ```
 
 Tests use the fake provider and do not call external LLM APIs.
+
+The GitHub Actions CI workflow runs backend tests, frontend lint/typecheck/build, Alembic round-trip migrations, dependency and secret scans, and both production image builds. The release gate runs only after every required job succeeds on `main`.
