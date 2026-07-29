@@ -118,14 +118,28 @@ jobs:
         with:
           context: .
           file: Dockerfile.api
+          load: true
           push: false
           tags: llm-gateway-api:ci
       - uses: docker/build-push-action@v6
         with:
           context: dashboard
           file: dashboard/Dockerfile
+          load: true
           push: false
           tags: llm-gateway-dashboard:ci
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: llm-gateway-api:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: llm-gateway-dashboard:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
 
   release-gate:
     name: Release gate
