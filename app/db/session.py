@@ -42,6 +42,8 @@ async def init_db() -> None:
 
 async def seed_bootstrap_api_keys() -> None:
     settings = get_settings()
+    if settings.is_production:
+        return
     if not settings.bootstrap_key_values:
         return
 
@@ -125,12 +127,13 @@ async def seed_provider_rates() -> None:
     config = load_model_config()
 
     async with AsyncSessionLocal() as session:
-        organization = await ensure_bootstrap_organization(session)
+        organization = None if settings.is_production else await ensure_bootstrap_organization(session)
         model_configs = []
         for alias, model_config in config["models"].items():
             model_configs.append(model_config)
             model_configs.extend(model_config.get("fallback", []))
-            await _seed_model_alias(session, organization_id=organization.id, alias=alias, model_config=model_config)
+            if organization:
+                await _seed_model_alias(session, organization_id=organization.id, alias=alias, model_config=model_config)
 
         for model_config in model_configs:
             provider = model_config["provider"]
@@ -210,6 +213,8 @@ async def _seed_model_alias(
 
 async def seed_provider_credentials() -> None:
     settings = get_settings()
+    if settings.is_production:
+        return
     credentials = {
         "openai": settings.openai_api_key,
         "anthropic": settings.anthropic_api_key,
@@ -285,6 +290,11 @@ async def _ensure_sqlite_saas_columns(conn) -> None:
             _add_column_if_missing(sync_conn, "organizations", "no_log_mode", "BOOLEAN DEFAULT 0")
             _add_column_if_missing(sync_conn, "organizations", "data_retention_days", "INTEGER DEFAULT 90")
             _add_column_if_missing(sync_conn, "organizations", "sso_enabled", "BOOLEAN DEFAULT 0")
+        if "users" in tables:
+            _add_column_if_missing(sync_conn, "users", "mfa_enabled", "BOOLEAN DEFAULT 0")
+            _add_column_if_missing(sync_conn, "users", "mfa_secret_encrypted", "TEXT")
+        if "audit_logs" in tables:
+            _add_column_if_missing(sync_conn, "audit_logs", "event_hash", "VARCHAR(64)")
 
     await conn.run_sync(add_missing_columns)
 

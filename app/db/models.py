@@ -1,8 +1,11 @@
 from datetime import datetime
 from decimal import Decimal
+from hashlib import sha256
+import json
+import re
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, event, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -38,9 +41,37 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    mfa_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     memberships: Mapped[list["OrganizationMember"]] = relationship(back_populates="user")
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    csrf_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class SecurityToken(Base):
+    __tablename__ = "security_tokens"
+    __table_args__ = (UniqueConstraint("user_id", "purpose", "token_hash", name="uq_security_token"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
+    purpose: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class OrganizationMember(Base):
@@ -236,6 +267,7 @@ class AuditLog(Base):
     resource_type: Mapped[str] = mapped_column(String(120), nullable=False)
     resource_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    event_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -268,3 +300,47 @@ class AlertEvent(Base):
     status: Mapped[str] = mapped_column(String(40), default="triggered", nullable=False)
     details_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+@event.listens_for(AuditLog, "before_update")
+@event.listens_for(AuditLog, "before_delete")
+def _prevent_audit_mutation(*_: object) -> None:
+    raise ValueError("Audit log entries are immutable")
+
+
+@event.listens_for(AuditLog, "before_insert")
+def _seal_audit_event(_: object, __: object, target: AuditLog) -> None:
+    target.metadata_json = _redact_audit_metadata(target.metadata_json)
+    payload = "|".join(
+        (
+            target.organization_id,
+            target.user_id or "",
+            target.action,
+            target.resource_type,
+            target.resource_id or "",
+            target.metadata_json or "",
+        )
+    )
+    target.event_hash = sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _redact_audit_metadata(value: str | None) -> str | None:
+    if not value:
+        return value
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        parsed = value
+
+    def sanitize(item: object, key: str = "") -> object:
+        if re.search(r"(secret|password|token|api.?key|authorization)", key, re.IGNORECASE):
+            return "[redacted]"
+        if isinstance(item, dict):
+            return {str(child_key): sanitize(child_value, str(child_key)) for child_key, child_value in item.items()}
+        if isinstance(item, list):
+            return [sanitize(child) for child in item]
+        if isinstance(item, str):
+            return re.sub(r"\b(?:sk-|gh[pousr]_)[A-Za-z0-9_\-]{12,}\b", "[redacted]", item)
+        return item
+
+    return json.dumps(sanitize(parsed), separators=(",", ":"), default=str)

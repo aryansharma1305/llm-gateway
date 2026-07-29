@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 
 class SignupRequest(BaseModel):
     email: str
-    password: str = Field(min_length=8)
+    password: str = Field(min_length=12, max_length=256)
     name: str = Field(min_length=1, max_length=160)
     organization_name: str = Field(min_length=1, max_length=160)
 
@@ -11,10 +11,11 @@ class SignupRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+    mfa_code: str | None = Field(default=None, pattern=r"^\d{6}$")
 
 
 class AuthTokenResponse(BaseModel):
-    access_token: str
+    access_token: str | None = None
     token_type: str = "bearer"
     user: dict[str, object]
     organizations: list[dict[str, object]]
@@ -35,7 +36,24 @@ class InviteCreateResponse(BaseModel):
 class InviteAcceptRequest(BaseModel):
     invite_token: str
     name: str = Field(min_length=1, max_length=160)
-    password: str = Field(min_length=8)
+    password: str = Field(min_length=12, max_length=256)
+
+
+class EmailTokenRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=512)
+
+
+class PasswordResetRequest(BaseModel):
+    email: str
+
+
+class PasswordResetConfirmRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=512)
+    password: str = Field(min_length=12, max_length=256)
+
+
+class MfaCodeRequest(BaseModel):
+    code: str = Field(pattern=r"^\d{6}$")
 
 
 class ApiKeyCreateRequest(BaseModel):
