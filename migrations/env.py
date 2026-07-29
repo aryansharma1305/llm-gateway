@@ -15,7 +15,7 @@ target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    return get_settings().database_url.replace("+aiosqlite", "").replace("+asyncpg", "")
+    return get_settings().database_url.replace("+aiosqlite", "").replace("+asyncpg", "+psycopg")
 
 
 def run_migrations_offline() -> None:

@@ -57,9 +57,7 @@ async def test_streaming_returns_openai_compatible_sse_and_logs_usage(client):
 
     async with AsyncSessionLocal() as session:
         request_log = await session.scalar(
-            select(LlmRequest)
-            .where(LlmRequest.model_alias == "fake-fast")
-            .order_by(LlmRequest.created_at.desc())
+            select(LlmRequest).where(LlmRequest.request_id == response.headers["X-Request-ID"])
         )
 
     assert request_log is not None
