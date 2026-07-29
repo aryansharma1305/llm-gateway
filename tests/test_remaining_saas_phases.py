@@ -56,6 +56,36 @@ async def _seed_key_and_request(organization_id: str) -> str:
     return raw_key
 
 
+async def _seed_latency_samples(organization_id: str, raw_key: str) -> None:
+    async with AsyncSessionLocal() as session:
+        api_key = await session.scalar(select(ApiKey).where(ApiKey.key_hash == hash_api_key(raw_key)))
+        assert api_key is not None
+        for provider, model, latency_ms in (
+            ("fake_error", "fake-error-model", 800),
+            ("fake", "fake-chat-model", 40),
+        ):
+            session.add(
+                LlmRequest(
+                    organization_id=organization_id,
+                    api_key_id=api_key.id,
+                    request_id=f"req_fastest_{provider}",
+                    model_alias="fastest-custom",
+                    provider=provider,
+                    provider_model=model,
+                    input_tokens=100,
+                    output_tokens=50,
+                    estimated_cost_usd=Decimal("1.00"),
+                    billable_cost_usd=Decimal("1.00"),
+                    latency_ms=latency_ms,
+                    cache_hit=False,
+                    fallback_used=False,
+                    status="success",
+                    created_at=datetime.now(UTC),
+                )
+            )
+        await session.commit()
+
+
 async def test_alert_policy_evaluates_and_records_event(client):
     signup = await _signup(client, "alerts-phase@example.com", "Alerts Phase Org")
     token = signup["access_token"]
@@ -113,6 +143,36 @@ async def test_org_model_alias_overrides_static_routing(client):
         "/v1/chat/completions",
         headers={"Authorization": f"Bearer {raw_key}"},
         json={"model": "custom-fast", "messages": [{"role": "user", "content": "hello"}]},
+    )
+
+    assert upserted.status_code == 200
+    assert response.status_code == 200
+    assert response.json()["model"] == "fake-chat-model"
+
+
+async def test_fastest_routing_uses_observed_latency(client):
+    signup = await _signup(client, "fastest-routing@example.com", "Fastest Routing Org")
+    token = signup["access_token"]
+    organization_id = signup["organizations"][0]["id"]
+    raw_key = await _seed_key_and_request(organization_id)
+    await _seed_latency_samples(organization_id, raw_key)
+
+    upserted = await client.put(
+        f"/orgs/{organization_id}/routing/model-aliases/fastest-custom",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "alias": "fastest-custom",
+            "routing_strategy": "fastest",
+            "primary_provider": "fake_error",
+            "primary_model": "fake-error-model",
+            "enabled": True,
+            "fallback": [{"provider": "fake", "model": "fake-chat-model", "priority": 1, "weight": 100}],
+        },
+    )
+    response = await client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {raw_key}"},
+        json={"model": "fastest-custom", "messages": [{"role": "user", "content": "use fastest target"}]},
     )
 
     assert upserted.status_code == 200

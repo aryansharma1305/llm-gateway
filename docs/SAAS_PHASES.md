@@ -440,7 +440,7 @@ Implemented:
 - Fallback routing strategy
 - Weighted routing strategy
 - Cheapest-provider routing strategy
-- Fastest strategy placeholder using configured target order
+- Fastest-provider routing strategy using observed org latency
 - Configurable fallback targets with priority and weight
 - Gateway resolves org routing policies before static YAML config
 
