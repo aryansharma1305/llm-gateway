@@ -6,4 +6,5 @@ gateway.db
 *.sqlite
 dashboard/.next/
 dashboard/node_modules/
+dashboard/tsconfig.tsbuildinfo
 .env
