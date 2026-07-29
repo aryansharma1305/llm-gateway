@@ -55,7 +55,13 @@ async def list_request_logs(
     rows = (
         await session.execute(
             select(LlmRequest, ApiKey)
-            .join(ApiKey, ApiKey.id == LlmRequest.api_key_id)
+            .join(
+                ApiKey,
+                and_(
+                    ApiKey.id == LlmRequest.api_key_id,
+                    ApiKey.organization_id == organization_id,
+                ),
+            )
             .where(and_(*conditions))
             .order_by(LlmRequest.created_at.desc())
             .limit(limit)
@@ -80,7 +86,13 @@ async def get_request_log_detail(
     row = (
         await session.execute(
             select(LlmRequest, ApiKey)
-            .join(ApiKey, ApiKey.id == LlmRequest.api_key_id)
+            .join(
+                ApiKey,
+                and_(
+                    ApiKey.id == LlmRequest.api_key_id,
+                    ApiKey.organization_id == organization_id,
+                ),
+            )
             .where(LlmRequest.organization_id == organization_id, LlmRequest.id == log_id)
         )
     ).first()

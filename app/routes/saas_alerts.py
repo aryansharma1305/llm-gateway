@@ -9,6 +9,7 @@ from app.db.session import get_db_session
 from app.saas_auth import get_current_user, require_org_membership
 from app.saas_schemas import AlertEventResponse, AlertPolicyResponse, AlertPolicyUpsertRequest
 from app.services.alerts import alert_event_response, alert_policy_response, evaluate_alert_policies
+from app.services.url_security import validate_outbound_url
 
 router = APIRouter()
 
@@ -48,6 +49,7 @@ async def create_alert_policy(
         session=session,
         allowed_roles=("owner", "admin", "developer"),
     )
+    target = await _validated_target(payload.channel, payload.target)
     policy = AlertPolicy(
         organization_id=organization_id,
         name=payload.name.strip(),
@@ -55,7 +57,7 @@ async def create_alert_policy(
         threshold=Decimal(str(payload.threshold)),
         window_minutes=payload.window_minutes,
         channel=payload.channel,
-        target=payload.target,
+        target=target,
         enabled=payload.enabled,
     )
     session.add(policy)
@@ -87,7 +89,7 @@ async def update_alert_policy(
     policy.threshold = Decimal(str(payload.threshold))
     policy.window_minutes = payload.window_minutes
     policy.channel = payload.channel
-    policy.target = payload.target
+    policy.target = await _validated_target(payload.channel, payload.target)
     policy.enabled = payload.enabled
     await session.commit()
     return {"data": AlertPolicyResponse(**alert_policy_response(policy))}
@@ -107,6 +109,15 @@ async def evaluate_alerts(
     )
     events = await evaluate_alert_policies(session, organization_id=organization_id)
     return {"data": [AlertEventResponse(**alert_event_response(event)) for event in events]}
+
+
+async def _validated_target(channel: str, target: str | None) -> str | None:
+    if channel not in {"webhook", "slack"} or not target:
+        return target
+    try:
+        return await validate_outbound_url(target, label="Alert webhook URL")
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
 
 
 @router.get("/orgs/{organization_id}/alert-events")

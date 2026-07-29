@@ -4,7 +4,7 @@ from typing import Any
 from openai import AsyncOpenAI, OpenAIError
 
 from app.config import get_settings
-from app.providers.base import BaseProvider, ProviderError
+from app.providers.base import BaseProvider, ProviderError, sanitized_provider_error
 from app.schemas import ChatCompletionResponse, ChatCompletionStreamChunk
 
 
@@ -40,7 +40,7 @@ class OpenAIProvider(BaseProvider):
                 **upstream_options,
             )
         except OpenAIError as exc:
-            raise ProviderError(str(exc)) from exc
+            raise ProviderError(sanitized_provider_error(exc)) from exc
 
         return ChatCompletionResponse.model_validate(response.model_dump())
 
@@ -66,7 +66,7 @@ class OpenAIProvider(BaseProvider):
             async for chunk in stream:
                 yield ChatCompletionStreamChunk.model_validate(chunk.model_dump())
         except OpenAIError as exc:
-            raise ProviderError(str(exc)) from exc
+            raise ProviderError(sanitized_provider_error(exc)) from exc
 
     def _client_from_options(self, options: dict[str, Any]) -> AsyncOpenAI | None:
         api_key = options.get("_gateway_provider_api_key")

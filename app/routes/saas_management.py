@@ -22,8 +22,14 @@ from app.saas_schemas import (
     ProviderCredentialUpsertRequest,
 )
 from app.services.billing import ensure_can_create_api_key, ensure_can_create_provider_credential
-from app.services.credential_vault import encrypt_provider_secret, key_hint, test_provider_credential
+from app.services.credential_vault import (
+    encrypt_provider_secret,
+    key_hint,
+    rotate_provider_encryption,
+    test_provider_credential,
+)
 from app.services.guardrails import parse_blocked_keywords, serialize_blocked_keywords
+from app.services.url_security import validate_outbound_url
 
 router = APIRouter()
 
@@ -247,11 +253,17 @@ async def upsert_provider_credential(
             ProviderCredential.provider == provider,
         )
     )
+    base_url = payload.base_url
+    if base_url:
+        try:
+            base_url = await validate_outbound_url(base_url, label="Provider base URL")
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     encrypted_api_key = encrypt_provider_secret(payload.api_key)
     now = datetime.now(UTC)
     if credential:
         credential.encrypted_api_key = encrypted_api_key
-        credential.base_url = payload.base_url
+        credential.base_url = base_url
         credential.enabled = payload.enabled
         credential.updated_at = now
     else:
@@ -259,7 +271,7 @@ async def upsert_provider_credential(
             organization_id=organization_id,
             provider=provider,
             encrypted_api_key=encrypted_api_key,
-            base_url=payload.base_url,
+            base_url=base_url,
             enabled=payload.enabled,
             updated_at=now,
         )
@@ -307,6 +319,33 @@ async def rotate_provider_credential(
     )
     await session.commit()
     return response
+
+
+@router.post("/orgs/{organization_id}/provider-credentials/rotate-encryption")
+async def rotate_provider_encryption_key(
+    organization_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, int]:
+    await require_org_membership(
+        organization_id=organization_id,
+        user=user,
+        session=session,
+        allowed_roles=("owner", "admin"),
+    )
+    count = await rotate_provider_encryption(session, organization_id=organization_id)
+    session.add(
+        AuditLog(
+            organization_id=organization_id,
+            user_id=user.id,
+            action="provider_encryption.rotated",
+            resource_type="organization",
+            resource_id=organization_id,
+            metadata_json=json.dumps({"credential_count": count}, separators=(",", ":")),
+        )
+    )
+    await session.commit()
+    return {"rotated": count}
 
 
 @router.post(

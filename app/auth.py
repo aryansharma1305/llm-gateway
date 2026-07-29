@@ -1,4 +1,5 @@
 import json
+import ipaddress
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import select
@@ -7,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import ApiKey, Organization
 from app.db.session import get_db_session, hash_api_key
 from app.services.billing import ensure_gateway_billing_access
+from app.security_controls import client_ip
 
 
 async def get_current_api_key(
@@ -48,9 +50,16 @@ def _enforce_ip_allowlist(request: Request, organization: Organization) -> None:
     allowed_ips = _parse_ip_allowlist(organization.ip_allowlist)
     if not allowed_ips:
         return
-    forwarded_for = request.headers.get("x-forwarded-for", "")
-    client_ip = forwarded_for.split(",")[0].strip() if forwarded_for else (request.client.host if request.client else "")
-    if client_ip not in allowed_ips:
+    address = client_ip(request)
+    try:
+        parsed_address = ipaddress.ip_address(address)
+        is_allowed = any(
+            parsed_address in ipaddress.ip_network(item, strict=False)
+            for item in allowed_ips
+        )
+    except ValueError:
+        is_allowed = False
+    if not is_allowed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Client IP is not allowed for this organization",

@@ -1,10 +1,14 @@
 import json
+import hashlib
+import hmac
+import time
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AuditLog, Organization, User
+from app.config import get_settings
 from app.db.session import get_db_session
 from app.saas_auth import get_current_user, require_org_membership
 from app.saas_schemas import BillingCheckoutRequest, BillingCheckoutResponse, BillingPortalResponse
@@ -95,8 +99,40 @@ async def billing_webhook(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, str]:
-    event = await request.json()
+    raw_body = await request.body()
+    _verify_stripe_signature(raw_body, request.headers.get("stripe-signature", ""))
+    try:
+        event = json.loads(raw_body)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid webhook payload") from exc
     return await apply_billing_event(session, event)
+
+
+def _verify_stripe_signature(payload: bytes, signature_header: str) -> None:
+    secret = get_settings().stripe_webhook_secret
+    if not secret:
+        if get_settings().is_production:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Webhook is not configured")
+        return
+    parts = dict(
+        item.split("=", 1)
+        for item in signature_header.split(",")
+        if "=" in item
+    )
+    timestamp = parts.get("t", "")
+    signature = parts.get("v1", "")
+    try:
+        if abs(time.time() - int(timestamp)) > 300:
+            raise ValueError
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid webhook signature") from exc
+    expected = hmac.new(
+        secret.encode("utf-8"),
+        timestamp.encode("ascii") + b"." + payload,
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid webhook signature")
 
 
 async def _get_organization(session: AsyncSession, organization_id: str) -> Organization:

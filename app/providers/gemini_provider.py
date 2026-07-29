@@ -6,7 +6,7 @@ from uuid import uuid4
 import httpx
 
 from app.config import get_settings
-from app.providers.base import BaseProvider, ProviderError
+from app.providers.base import BaseProvider, ProviderError, sanitized_provider_error
 from app.schemas import ChatCompletionChoice, ChatCompletionResponse, ChatCompletionUsage, ChatMessage
 
 
@@ -40,7 +40,7 @@ class GeminiProvider(BaseProvider):
                 response = await client.post(url, params={"key": api_key}, json=payload)
                 response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise ProviderError(str(exc)) from exc
+            raise ProviderError(sanitized_provider_error(exc)) from exc
 
         return self._normalize_response(response.json(), fallback_model=model)
 
