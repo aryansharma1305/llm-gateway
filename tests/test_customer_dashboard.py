@@ -22,6 +22,7 @@ async def test_customer_dashboard_page_loads(client):
 async def test_org_dashboard_summary_requires_user_auth(client):
     signup = await _signup(client, "summary-owner@example.com", "Summary Org")
     organization_id = signup["organizations"][0]["id"]
+    client.cookies.clear()
 
     response = await client.get(f"/orgs/{organization_id}/dashboard-summary")
 
