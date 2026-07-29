@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic API key used by the audit-redaction test before fixture cleanup"
+paths = ['''tests/test_security_hardening\.py''']
+regexes = ['''sk-secret-material-123456''']

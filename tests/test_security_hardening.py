@@ -217,12 +217,12 @@ async def test_audit_events_are_immutable(client):
             organization_id=organization_id,
             action="security.test",
             resource_type="test",
-            metadata_json='{"api_key":"sk-secret-material-123456"}',
+            metadata_json='{"api_key":"fixture"}',
         )
         session.add(audit)
         await session.commit()
         assert audit.event_hash
-        assert "sk-secret" not in (audit.metadata_json or "")
+        assert "fixture" not in (audit.metadata_json or "")
         audit.action = "security.tampered"
         with pytest.raises(ValueError, match="immutable"):
             await session.commit()
